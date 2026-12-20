@@ -117,15 +117,63 @@ node --env-file=.env --import tsx src/main.ts   # hoặc: pnpm build && node --e
 pnpm check                    # typecheck + lint + test + build
 ```
 
-Docker:
-
-```bash
-cp .env.example deploy/.env && chmod 600 deploy/.env   # điền giá trị
-docker compose -f deploy/compose.yaml up -d --build
-```
-
 Biến môi trường: xem [.env.example](.env.example). Thiếu biến bắt buộc thì BE dừng lúc khởi động và liệt kê đủ các
 biến còn thiếu, không in giá trị.
+
+## Deploy trên Ubuntu
+
+Dùng [deploy/vm.sh](deploy/vm.sh), cùng cách với `deploy/vm.sh` của sapp-mcp-hub. Script build image Docker từ một
+phiên bản git, chạy nó, kiểm tra `/healthz`, và nhớ bản chạy tốt để rollback.
+
+**Chuẩn bị máy chủ (một lần).** Ubuntu 22.04 hoặc 24.04:
+
+```bash
+sudo apt-get update && sudo apt-get install -y git curl docker.io docker-compose-v2
+sudo usermod -aG docker "$USER"        # rồi đăng xuất, đăng nhập lại
+git clone <địa-chỉ-repo> ~/sapp-talenthub-be && cd ~/sapp-talenthub-be
+cp .env.example deploy/.env && chmod 600 deploy/.env
+nano deploy/.env                       # điền Google, ID, CORS; BE_PUBLISH_PORT=127.0.0.1:8080 nếu có nginx đứng trước
+```
+
+Repo để riêng tư thì máy chủ cần một **deploy key** chỉ đọc (GitHub → Settings → Deploy keys), clone bằng địa chỉ SSH.
+
+**Các lệnh:** chạy từ thư mục repo, bằng tài khoản giữ thư mục, không dùng `sudo`.
+
+```bash
+deploy/vm.sh deploy            # build và chạy main mới nhất, chờ /healthz
+deploy/vm.sh deploy v0.2.0     # một tag, nhánh hoặc commit cụ thể
+deploy/vm.sh rollback          # quay về bản chạy tốt trước lần deploy gần nhất
+deploy/vm.sh status            # phiên bản, container, /healthz
+deploy/vm.sh logs 200          # 200 dòng log cuối
+deploy/vm.sh stop              # dừng BE
+```
+
+Trước khi đổi gì, `deploy` kiểm tra:
+- đủ lệnh `git`, `docker`, `curl` và quyền gọi Docker;
+- `deploy/.env` có đủ biến bắt buộc và chỉ chủ file đọc được (`600`);
+- thư mục repo không có file bị sửa tại chỗ.
+
+Script chỉ nêu tên biến thiếu, không in giá trị. Build hỏng thì container đang chạy giữ nguyên. Bản mới không healthy
+sau 60 giây (đổi bằng `BE_DEPLOY_WAIT_SECONDS`) thì script in log và dừng; khi đó gõ `deploy/vm.sh rollback`.
+Trạng thái deploy nằm trong `.deploy/`, không đưa lên git.
+
+**HTTPS.** FE1 chạy trên HTTPS nên BE cũng phải có HTTPS. Thường đặt nginx đứng trước với
+`BE_PUBLISH_PORT=127.0.0.1:8080` và `TRUST_PROXY=1`:
+
+```nginx
+server {
+  server_name api-careers.example.vn;      # tên miền của BE
+  client_max_body_size 12m;                # CV 10 MB + các trường form
+  location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 60s;
+  }
+  # listen 443 ssl + chứng chỉ: dùng certbot --nginx
+}
+```
 
 ## Nối FE1
 
@@ -185,5 +233,5 @@ src/
     service.ts               luồng nộp: Drive → Sheet → nhat_ky
 scripts/get-refresh-token.ts lấy refresh token cho tài khoản hệ thống
 test/                        vitest + Google giả trong bộ nhớ (test/fake-google.ts)
-deploy/                      Dockerfile, compose.yaml
+deploy/                      Dockerfile, compose.yaml, vm.sh (deploy tay trên Ubuntu)
 ```
