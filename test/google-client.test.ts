@@ -48,3 +48,15 @@ describe('googleClient', () => {
     await expect(client.json(LIST)).rejects.toMatchObject({ code: 'UPSTREAM_FAILED' });
   });
 });
+
+describe('reason', () => {
+  it('kèm lời giải thích của Google để biết phải sửa gì', async () => {
+    const { reason } = await import('../src/google/client.js');
+    const res = new Response(JSON.stringify({ error: { status: 'PERMISSION_DENIED', message: 'Google Drive API has not been used in project 1 before or it is disabled.' } }), { status: 403 });
+    expect(await reason(res)).toBe('403 PERMISSION_DENIED Google Drive API has not been used in project 1 before or it is disabled.');
+    expect(await reason(new Response(JSON.stringify({ error: 'invalid_grant', error_description: 'Token has been expired or revoked.' }), { status: 400 }))).toBe(
+      '400 invalid_grant Token has been expired or revoked.',
+    );
+    expect(await reason(new Response('<html>', { status: 500 }))).toBe('500');
+  });
+});

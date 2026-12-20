@@ -38,13 +38,20 @@ async function discard(res: Response): Promise<void> {
   await res.body?.cancel().catch(() => undefined);
 }
 
-/** Đọc lý do Google trả về (chỉ để ghi vào lỗi nội bộ, không gửi cho ứng viên). */
-async function reason(res: Response): Promise<string> {
+/**
+ * Đọc lý do Google trả về, chỉ để ghi vào log nội bộ, không gửi cho ứng viên. Có kèm lời giải thích của Google
+ * (ví dụ "Drive API has not been used in project … or it is disabled") để IT biết ngay phải sửa gì.
+ * Lời của Google chỉ nói về project, quyền, file ID — không chứa dữ liệu ứng viên.
+ */
+export async function reason(res: Response): Promise<string> {
   const text = await res.text().catch(() => '');
   try {
     const body = JSON.parse(text) as { error?: { status?: string; message?: string } | string; error_description?: string };
-    if (typeof body.error === 'string') return `${res.status} ${body.error}`;
-    return `${res.status} ${body.error?.status ?? ''}`.trim();
+    const parts =
+      typeof body.error === 'string'
+        ? [String(res.status), body.error, body.error_description]
+        : [String(res.status), body.error?.status, body.error?.message];
+    return parts.filter(Boolean).join(' ').replace(/\s+/g, ' ').slice(0, 300);
   } catch {
     return String(res.status);
   }
