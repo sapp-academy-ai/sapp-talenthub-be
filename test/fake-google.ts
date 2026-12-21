@@ -14,8 +14,10 @@ export interface FakeFile {
 export interface FakeGoogleState {
   tokenCalls: number;
   files: FakeFile[];
-  /** tab → các dòng (dòng 0 là tiêu đề). */
-  tabs: Map<string, string[][]>;
+  /** tab → các dòng (dòng 0 là tiêu đề). Ô có thể là số (ngày dạng serial) như Sheets trả về. */
+  tabs: Map<string, unknown[][]>;
+  /** Google Docs: id → HTML xuất ra. id có trong `files` mà không có ở đây: export trả 403 như file không phải Docs. */
+  docs: Map<string, string>;
   /** Lỗi ép cho lượt gọi kế tiếp khớp mẫu URL. */
   failNext: { match: RegExp; status: number }[];
   /** Trả 401 một lần cho lượt gọi API kế tiếp (giả token bị thu hồi). */
@@ -23,11 +25,12 @@ export interface FakeGoogleState {
   requests: { method: string; url: string }[];
 }
 
-export function fakeGoogle(initialTabs: Record<string, string[][]> = {}) {
+export function fakeGoogle(initialTabs: Record<string, unknown[][]> = {}, docs: Record<string, string> = {}) {
   const state: FakeGoogleState = {
     tokenCalls: 0,
     files: [],
     tabs: new Map(Object.entries(initialTabs).map(([k, v]) => [k, v.map((r) => [...r])])),
+    docs: new Map(Object.entries(docs)),
     failNext: [],
     revokeOnce: false,
     requests: [],
@@ -83,6 +86,12 @@ export function fakeGoogle(initialTabs: Record<string, string[][]> = {}) {
       state.files.push({ id, ...meta, content: Buffer.from(body, 'latin1'), trashed: false });
       return json(200, { id, webViewLink: `https://drive.google.com/file/d/${id}/view` });
     }
+    const exported = /^\/drive\/v3\/files\/([^/]+)\/export$/.exec(url.pathname);
+    if (url.hostname === 'www.googleapis.com' && exported && method === 'GET') {
+      const html = state.docs.get(decodeURIComponent(exported[1]!));
+      if (html === undefined) return json(403, { error: { status: 'PERMISSION_DENIED', message: 'Export only supports Docs Editors files.' } });
+      return new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
+    }
     const trash = /^\/drive\/v3\/files\/([^/]+)$/.exec(url.pathname);
     if (url.hostname === 'www.googleapis.com' && trash && method === 'PATCH') {
       const file = state.files.find((f) => f.id === decodeURIComponent(trash[1]!));
@@ -118,7 +127,9 @@ export function fakeGoogle(initialTabs: Record<string, string[][]> = {}) {
           tab[0] = row.map(String);
           return json(200, {});
         }
-        if (method === 'GET') return json(200, tab[0] ? { values: [tab[0]] } : {});
+        // "'tab'!1:1" → dòng tiêu đề; "'tab'" → cả tab.
+        const whole = !decodeURIComponent(values[1]!).includes('!');
+        if (method === 'GET') return json(200, whole ? (tab.length ? { values: tab } : {}) : tab[0] ? { values: [tab[0]] } : {});
       }
     }
     return json(404, { error: { status: 'NOT_FOUND', url: url.toString() } });

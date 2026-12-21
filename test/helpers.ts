@@ -2,6 +2,7 @@ import { applicationService } from '../src/applications/service.js';
 import { intakeSheet } from '../src/applications/intake-sheet.js';
 import { createApp } from '../src/app.js';
 import { googleClient } from '../src/google/client.js';
+import { jobCatalog, type JobCatalog } from '../src/jobs/catalog.js';
 import { drive } from '../src/google/drive.js';
 import { sheets } from '../src/google/sheets.js';
 import { silentLogger, type Logger } from '../src/logger.js';
@@ -27,12 +28,47 @@ export const VALID_FIELDS = {
   csrf_token: 'xyz',
 };
 
-export function setup(opts: { tabs?: Record<string, string[][]>; logSheetName?: string; corsOrigins?: string[]; logger?: Logger } = {}) {
-  const g = fakeGoogle(opts.tabs ?? { nhat_ky: [['thoi_diem', 'nguoi_hoac_agent', 'hanh_dong', 'doi_tuong', 'ma_doi_tuong', 'chi_tiet']] });
+export interface JobsOptions {
+  /** Đồng hồ của danh sách tin (mặc định 2026-12-21 10:00 giờ VN). */
+  now?: () => Date;
+  ttlMs?: number;
+  talentHubSheet?: string | null;
+  baseSheet?: string | null;
+  rejectUnknownJob?: boolean;
+}
+
+export const JOBS_NOW = new Date('2026-12-21T03:00:00Z'); // 10:00 giờ VN
+
+export function setup(
+  opts: {
+    tabs?: Record<string, unknown[][]>;
+    docs?: Record<string, string>;
+    logSheetName?: string;
+    corsOrigins?: string[];
+    logger?: Logger;
+    /** Bật danh sách tin (GET /api/jobs) và đối chiếu khi nộp hồ sơ. */
+    jobs?: JobsOptions;
+  } = {},
+) {
+  const g = fakeGoogle(opts.tabs ?? { nhat_ky: [['thoi_diem', 'nguoi_hoac_agent', 'hanh_dong', 'doi_tuong', 'ma_doi_tuong', 'chi_tiet']] }, opts.docs);
   const client = googleClient({ clientId: 'cid', clientSecret: 'secret', refreshToken: 'rt', fetch: g.fetch });
   const sheetsApi = sheets(client);
+  const driveApi = drive(client);
+  let jobs: JobCatalog | undefined;
+  if (opts.jobs) {
+    jobs = jobCatalog({
+      sheets: sheetsApi,
+      drive: driveApi,
+      spreadsheetId: SPREADSHEET_ID,
+      talentHubSheet: opts.jobs.talentHubSheet === undefined ? 'job' : opts.jobs.talentHubSheet,
+      baseSheet: opts.jobs.baseSheet === undefined ? 'tin_base' : opts.jobs.baseSheet,
+      ttlMs: opts.jobs.ttlMs ?? 300_000,
+      logger: opts.logger ?? silentLogger,
+      now: opts.jobs.now ?? (() => JOBS_NOW),
+    });
+  }
   const service = applicationService({
-    drive: drive(client),
+    drive: driveApi,
     sheets: sheetsApi,
     intake: intakeSheet(sheetsApi, SPREADSHEET_ID, 'ung_tuyen_website'),
     logger: opts.logger ?? silentLogger,
@@ -40,6 +76,8 @@ export function setup(opts: { tabs?: Record<string, string[][]>; logSheetName?: 
     intakeSheetName: 'ung_tuyen_website',
     logSheetName: opts.logSheetName ?? 'nhat_ky',
     cvFolderId: FOLDER_ID,
+    jobs,
+    rejectUnknownJob: opts.jobs?.rejectUnknownJob ?? false,
     now: () => new Date('2026-12-20T03:04:05Z'), // 10:04:05 giờ VN
     newId: () => 'WEB261220100405ABCD',
   });
@@ -50,6 +88,7 @@ export function setup(opts: { tabs?: Record<string, string[][]>; logSheetName?: 
     corsOrigins: opts.corsOrigins ?? ['https://careers.example.com'],
     trustProxy: 0,
     logger: opts.logger ?? silentLogger,
+    jobs,
   });
-  return { app, google: g };
+  return { app, google: g, jobs };
 }

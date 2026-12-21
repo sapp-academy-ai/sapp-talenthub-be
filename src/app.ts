@@ -3,12 +3,16 @@ import express, { type ErrorRequestHandler } from 'express';
 import multer from 'multer';
 import { applicationsRouter, type ApplicationsRouterOptions } from './applications/router.js';
 import { AppError, ERRORS } from './errors.js';
+import type { JobCatalog } from './jobs/catalog.js';
+import { jobsRouter } from './jobs/router.js';
 import type { Logger } from './logger.js';
 
 export interface AppOptions extends ApplicationsRouterOptions {
   corsOrigins: string[];
   trustProxy: number;
   logger: Logger;
+  /** Danh sách tin cho GET /api/jobs; không có thì không mở các đường dẫn này. */
+  jobs?: JobCatalog;
 }
 
 /** Đổi lỗi của multer (file quá lớn, quá nhiều trường…) sang mã lỗi của BE. */
@@ -37,6 +41,7 @@ export function createApp(options: AppOptions): express.Express {
   });
 
   app.use(applicationsRouter(options));
+  if (options.jobs) app.use(jobsRouter(options.jobs));
 
   app.use((_req, _res, next) => next(new AppError('NOT_FOUND')));
 

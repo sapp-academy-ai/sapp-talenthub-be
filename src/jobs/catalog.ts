@@ -1,0 +1,220 @@
+import { AppError } from '../errors.js';
+import type { Drive } from '../google/drive.js';
+import type { Sheets } from '../google/sheets.js';
+import type { Logger } from '../logger.js';
+import { baseJobs } from './base-tab.js';
+import { sanitizeJobHtml } from './sanitize.js';
+import { talentHubJobs } from './talenthub.js';
+import { vnToday } from './text.js';
+import type { Facet, Job, JobDetail, JobSummary } from './types.js';
+
+export interface JobCatalogDeps {
+  sheets: Sheets;
+  drive: Drive;
+  spreadsheetId: string;
+  /** Tab `job` của TalentHub; null = tắt nguồn TalentHub. */
+  talentHubSheet: string | null;
+  /** Tab tin Base do script HR ghi; null = tắt nguồn Base. */
+  baseSheet: string | null;
+  /** Khoảng làm mới bộ nhớ đệm (danh sách và JD). */
+  ttlMs: number;
+  logger: Logger;
+  now?: () => Date;
+}
+
+export interface JobList {
+  generatedAt: string;
+  jobs: JobSummary[];
+  facets: { departments: Facet[]; locations: Facet[]; jobTypes: Facet[] };
+}
+
+export interface JobCatalog {
+  list(): Promise<JobList>;
+  /** Chi tiết một tin đang hiện; không hiện hay không có: null. */
+  detail(id: string): Promise<{ job: JobDetail; related: JobSummary[] } | null>;
+  /** Tin đang hiện theo mã (dùng khi nhận hồ sơ); không có: null. */
+  find(id: string): Promise<Job | null>;
+}
+
+interface Snapshot {
+  jobs: Job[];
+  loadedAt: number;
+  generatedAt: string;
+}
+
+/** "2026-12-21T10:00:00+07:00" */
+function vnIso(date: Date): string {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    })
+      .formatToParts(date)
+      .map((x) => [x.type, x.value]),
+  );
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}+07:00`;
+}
+
+function summary(job: Job): JobSummary {
+  // Liệt kê từng trường của hợp đồng: trường nội bộ thêm vào Job sau này không lọt ra ngoài.
+  const { id, source, slug, title, department, team, locations, jobType, level, salary, openDate, deadline } = job;
+  return { id, source, slug, title, department, team, locations, jobType, level, salary, openDate, deadline };
+}
+
+function facet(values: { value: string; label: string }[]): Facet[] {
+  const counts = new Map<string, Facet>();
+  for (const v of values) {
+    const f = counts.get(v.value) ?? { value: v.value, label: v.label, count: 0 };
+    f.count++;
+    counts.set(v.value, f);
+  }
+  return [...counts.values()].sort((a, b) => a.label.localeCompare(b.label, 'vi'));
+}
+
+const JD_CACHE_MAX = 500;
+
+export function jobCatalog(deps: JobCatalogDeps): JobCatalog {
+  const now = deps.now ?? (() => new Date());
+  let snapshot: Snapshot | undefined;
+  let loading: Promise<Snapshot> | undefined;
+  const jdCache = new Map<string, { html: string; at: number }>();
+  const jdLoading = new Map<string, Promise<string>>();
+
+  async function readBase(today: string): Promise<Job[]> {
+    const tab = deps.baseSheet!;
+    const titles = await deps.sheets.listSheetTitles(deps.spreadsheetId);
+    if (!titles.includes(tab)) return []; // script HR chưa tạo tab: chỉ có tin TalentHub
+    const values = await deps.sheets.readValues(deps.spreadsheetId, tab);
+    try {
+      return baseJobs(values, today, tab);
+    } catch (err) {
+      // Tab sai cấu trúc (thiếu cột): bỏ nguồn Base lần này, tin TalentHub vẫn hiện.
+      if (err instanceof AppError) {
+        deps.logger.warn('jobs_base_tab_invalid', { detail: err.message });
+        return [];
+      }
+      throw err;
+    }
+  }
+
+  async function load(): Promise<Snapshot> {
+    const at = now();
+    const today = vnToday(at);
+    const [th, base] = await Promise.all([
+      deps.talentHubSheet
+        ? deps.sheets.readValues(deps.spreadsheetId, deps.talentHubSheet).then((v) => talentHubJobs(v, today, deps.talentHubSheet!))
+        : Promise.resolve([]),
+      deps.baseSheet ? readBase(today) : Promise.resolve([]),
+    ]);
+    const ids = new Set(th.map((j) => j.id));
+    const merged = [...th];
+    for (const job of base) {
+      if (ids.has(job.id)) {
+        deps.logger.warn('jobs_duplicate_id', { id: job.id, kept: 'talenthub' });
+        continue;
+      }
+      ids.add(job.id);
+      merged.push(job);
+    }
+    merged.sort((a, b) => (a.openDate === b.openDate ? a.title.localeCompare(b.title, 'vi') : a.openDate < b.openDate ? 1 : -1));
+    deps.logger.info('jobs_loaded', { talenthub: th.length, base: merged.length - th.length });
+    return { jobs: merged, loadedAt: at.getTime(), generatedAt: vnIso(at) };
+  }
+
+  /** Bản tin hiện hành: làm mới khi quá hạn; một lượt đọc Google tại một thời điểm; Google lỗi thì dùng bản cũ. */
+  async function current(): Promise<Snapshot> {
+    if (snapshot && now().getTime() - snapshot.loadedAt < deps.ttlMs) return snapshot;
+    loading ??= load()
+      .then((fresh) => (snapshot = fresh))
+      .finally(() => {
+        loading = undefined;
+      });
+    try {
+      return await loading;
+    } catch (err) {
+      if (!snapshot) throw err;
+      deps.logger.error('jobs_refresh_failed', { detail: err instanceof Error ? err.message : 'unknown', servingFrom: snapshot.generatedAt });
+      return snapshot;
+    }
+  }
+
+  /** Tin còn hiện ở thời điểm hỏi (bản đệm có thể được đọc từ hôm qua: tin hết hạn lúc 0h phải biến ngay). */
+  async function visible(): Promise<{ snap: Snapshot; jobs: Job[] }> {
+    const snap = await current();
+    const today = vnToday(now());
+    return { snap, jobs: snap.jobs.filter((j) => j.deadline >= today) };
+  }
+
+  async function exportJd(fileId: string): Promise<string> {
+    const hit = jdCache.get(fileId);
+    if (hit && now().getTime() - hit.at < deps.ttlMs) return hit.html;
+    let pending = jdLoading.get(fileId);
+    if (!pending) {
+      pending = deps.drive
+        .exportHtml(fileId)
+        .then((raw) => {
+          const html = sanitizeJobHtml(raw);
+          if (jdCache.size >= JD_CACHE_MAX) jdCache.clear();
+          jdCache.set(fileId, { html, at: now().getTime() });
+          return html;
+        })
+        .finally(() => jdLoading.delete(fileId));
+      jdLoading.set(fileId, pending);
+    }
+    return pending;
+  }
+
+  async function descriptionOf(job: Job): Promise<string> {
+    const d = job.description;
+    if (d.kind === 'html') return sanitizeJobHtml(d.html);
+    if (d.kind === 'none') {
+      deps.logger.info('job_description_empty', { id: job.id, reason: d.reason });
+      return '';
+    }
+    try {
+      return await exportJd(d.fileId);
+    } catch (err) {
+      // Không phải Google Docs, bị xoá, hết quyền…: vẫn trả tin, JD rỗng (AC4).
+      deps.logger.warn('job_description_failed', { id: job.id, detail: err instanceof Error ? err.message : 'unknown' });
+      return '';
+    }
+  }
+
+  return {
+    async list() {
+      const { snap, jobs } = await visible();
+      return {
+        generatedAt: snap.generatedAt,
+        jobs: jobs.map(summary),
+        facets: {
+          departments: facet(jobs.flatMap((j) => (j.department ? [{ value: j.department, label: j.department }] : []))),
+          locations: facet(jobs.flatMap((j) => [...new Set(j.locations.map((l) => l.name))].map((n) => ({ value: n, label: n })))),
+          jobTypes: facet(jobs.map((j) => ({ value: j.jobType.code, label: j.jobType.label }))),
+        },
+      };
+    },
+
+    async find(id) {
+      const { jobs } = await visible();
+      return jobs.find((j) => j.id === id) ?? null;
+    },
+
+    async detail(id) {
+      const { jobs } = await visible();
+      const job = jobs.find((j) => j.id === id);
+      if (!job) return null;
+      const others = jobs.filter((j) => j.id !== id);
+      const related = [
+        ...others.filter((j) => job.department !== null && j.department === job.department),
+        ...others.filter((j) => job.department === null || j.department !== job.department),
+      ].slice(0, 3);
+      return { job: { ...summary(job), descriptionHtml: await descriptionOf(job) }, related: related.map(summary) };
+    },
+  };
+}
