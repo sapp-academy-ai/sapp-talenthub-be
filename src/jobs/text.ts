@@ -38,9 +38,14 @@ export function parseDate(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const s = value.trim();
   if (/^\d{9,11}$/.test(s)) return parseDate(Number(s));
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
-    const d = new Date(s);
-    return Number.isNaN(d.getTime()) ? null : vnToday(d);
+  const t = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?\s*(Z|[+-]\d{2}(?::?\d{2})?)$/i.exec(s);
+  if (t) {
+    // Có múi giờ: đổi sang ngày giờ VN. Ngày phải có thật (30/02 bị từ chối như ở nhánh chỉ có ngày).
+    const [, y, mo, d, hh, mi, ss = '00', zone] = t;
+    if (!iso(Number(y), Number(mo), Number(d)) || Number(hh) > 23 || Number(mi) > 59 || Number(ss) > 59) return null;
+    const z = zone!.toUpperCase() === 'Z' ? 'Z' : `${zone!.slice(0, 3)}:${zone!.slice(3).replace(':', '').padEnd(2, '0')}`;
+    const date = new Date(`${y}-${mo}-${d}T${hh}:${mi}:${ss}${z}`);
+    return Number.isNaN(date.getTime()) ? null : vnToday(date);
   }
   let m = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:$|[ T])/.exec(s);
   if (m) return iso(Number(m[1]), Number(m[2]), Number(m[3]));

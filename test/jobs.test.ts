@@ -470,3 +470,34 @@ describe('sửa sau review', () => {
     expect((await detail(a, '6922').expect(200)).body.data.job).toMatchObject({ source: 'talenthub', title: 'Tin TalentHub' });
   });
 });
+
+describe('sửa sau review vòng 2', () => {
+  it('N1: JD tốt đã có, lần xuất lại gặp lỗi Drive thoáng qua: vẫn giữ JD tốt', async () => {
+    let now = JOBS_NOW;
+    const { app: a, google } = app({ job: [JOB_HEADER, jobRow()] }, { now: () => now, ttlMs: 60_000 });
+    const first = (await detail(a, '26001').expect(200)).body.data.job.descriptionHtml as string;
+    expect(first).toContain('<h2>Mô tả công việc</h2>');
+    now = new Date(JOBS_NOW.getTime() + 61_000);
+    google.state.failNext.push({ match: /GET \/drive\/v3\/files\/.*\/export/, status: 503 });
+    expect((await detail(a, '26001').expect(200)).body.data.job.descriptionHtml).toBe(first);
+  });
+
+  it('làm mới lỗi khi đã có bản: lùi một chu kỳ, các lượt xem trong chu kỳ đó không gọi Google', async () => {
+    let now = JOBS_NOW;
+    const { app: a, google } = app({ job: [JOB_HEADER, jobRow()] }, { now: () => now, ttlMs: 60_000 });
+    await list(a).expect(200);
+    google.state.failNext.push({ match: /GET \/v4\/spreadsheets\/.*values/, status: 500 });
+    now = new Date(JOBS_NOW.getTime() + 61_000);
+    await list(a).expect(200);
+    await new Promise((r) => setTimeout(r, 20));
+    const reads = google.state.requests.length;
+    now = new Date(JOBS_NOW.getTime() + 90_000);
+    for (let i = 0; i < 3; i++) expect((await list(a).expect(200)).body.data.jobs).toHaveLength(1);
+    expect(google.state.requests.length).toBe(reads);
+  });
+
+  it('tiền tệ Base: baht thành mã ISO THB', async () => {
+    const { app: a } = app({ job: [JOB_HEADER], tin_base: [BASE_HEADER, baseRow({ tien_te: 'baht' })] });
+    expect((await list(a).expect(200)).body.data.jobs[0].salary).toMatchObject({ currency: 'THB', text: '3,000,000 — 5,000,000 THB' });
+  });
+});

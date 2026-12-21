@@ -193,12 +193,13 @@ export function jobCatalog(deps: JobCatalogDeps): JobCatalog {
     try {
       return await exportJd(d.fileId);
     } catch (err) {
-      // Không phải Google Docs, bị xoá, hết quyền…: vẫn trả tin, JD rỗng (AC4). Nhớ kết quả rỗng một chu kỳ để không
-      // gọi Drive lại ở mỗi lượt xem.
+      // Không phải Google Docs, bị xoá, hết quyền…: vẫn trả tin (AC4). Đã có JD tốt từ trước thì giữ JD đó (lỗi Drive
+      // thoáng qua không làm trang mất JD); chưa có thì JD rỗng. Nhớ kết quả một chu kỳ để không gọi Drive lại mỗi lượt xem.
       deps.logger.warn('job_description_failed', { id: job.id, detail: err instanceof Error ? err.message : 'unknown' });
+      const html = jdCache.get(d.fileId)?.html ?? '';
       if (jdCache.size >= JD_CACHE_MAX) jdCache.clear();
-      jdCache.set(d.fileId, { html: '', at: now().getTime() });
-      return '';
+      jdCache.set(d.fileId, { html, at: now().getTime() });
+      return html;
     }
   }
 
