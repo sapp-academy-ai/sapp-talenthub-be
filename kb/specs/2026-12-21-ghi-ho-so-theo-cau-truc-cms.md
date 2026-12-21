@@ -40,6 +40,9 @@ Intent: kb/intent/2026-12-21-ghi-ho-so-theo-cau-truc-cms.md
 10. Khi JD của tin là `.docx`, `.doc` hoặc `.pdf` trên Drive, thì chi tiết tin trả mô tả công việc đã làm sạch như với Google Docs, và lần xem sau dùng bộ nhớ đệm, không chuyển lại. → AC6
 11. Khi chuyển JD lỗi hoặc file là loại khác, thì chi tiết tin vẫn trả về với JD trống như hiện nay, và không còn bản tạm nào trên Drive. → AC6
 12. Khi một lần nộp được nhận, thì sổ nhận hồ sơ có đúng một dòng cho lần đó, ghi trạng thái xử lý (đã vào CMS, gộp hồ sơ, trùng đơn, chưa vào CMS kèm lý do) và `ma_don_ats` khi có đơn. → AC7
+13. Khi mã tin không có trong tab `job` của CMS, thì không tạo ứng viên hay đơn; CV lưu ở `03_CV_Apply/<năm>/Base-<mã tin>/` nếu là tin Base đang hiện, ngược lại ở `03_CV_Apply/<năm>/Khac-<mã tin>/`, tên file bắt đầu bằng mã đơn website; sổ ghi "chưa vào CMS: tin Base" hoặc "chưa vào CMS: tin không có trên CMS". → AC7
+14. Khi tin có trong tab `job` nhưng trạng thái `Đóng`, thì không tạo ứng viên hay đơn (như CMS); CV lưu ở thư mục `<năm>/<mã tin>/` của tin, tên bắt đầu bằng mã đơn website; sổ ghi "chưa vào CMS: tin đã đóng". Tin `Nháp`, `Tạm dừng` vẫn tạo đơn như CMS. → AC7
+15. Khi CV và sổ đã lưu nhưng ghi vào các tab CMS vẫn hỏng sau vài lần thử lại, thì ứng viên nhận thành công, sổ ghi "chưa vào CMS: lỗi ghi", log có mã đơn website. → AC7
 
 ## Rủi ro cần test phủ
 
@@ -56,6 +59,8 @@ Intent: kb/intent/2026-12-21-ghi-ho-so-theo-cau-truc-cms.md
 
 ## Cần làm rõ
 
-1. Hồ sơ cho tin không có trên CMS (tin Base) hoặc tin đã đóng (câu hỏi trong intent). Đề xuất (a): vẫn lưu CV vào `03_CV_Apply/<năm>/<mã tin>/` với tên bắt đầu bằng mã đơn website, ghi sổ trạng thái "chưa vào CMS", không tạo ứng viên hay đơn. Lý do: CMS không cho tạo đơn cho những tin này, nhưng không nên mất ứng viên của tin Base còn đang đăng.
-2. Phần ghi vào CMS hỏng sau khi CV và sổ đã lưu. Đề xuất: ứng viên vẫn nhận thành công (hồ sơ đã an toàn ở Drive và sổ); BE thử lại vài lần ngay trong lượt nộp, vẫn hỏng thì sổ ghi "chưa vào CMS: lỗi ghi" để TA xử lý, log có mã đơn. Lý do: báo lỗi khiến ứng viên nộp lại và sinh hồ sơ trùng.
-3. Gộp vào ứng viên cũ mà hồ sơ cũ thiếu email hoặc SĐT: CMS điền bổ sung khi TA gộp. Đề xuất: BE không điền, vì ràng buộc không sửa dòng CMS tạo; TA thấy email, SĐT mới trong sổ.
+Không còn. Đã chốt ngày 21/12/2026 (người đặt duyệt story và spec, trả lời ba điểm):
+
+1. Tin không có trên CMS (tin Base) hoặc tin đã đóng: vẫn nhận, lưu CV, ghi sổ "chưa vào CMS" theo loại, không tạo ứng viên hay đơn (tiêu chí 13, 14). Lời người đặt: "SAu này ta sẽ migrate để đổ các dữ liệu đang có từ E-hering sang, bạn xem có ảnh hưởng gì tới quyết định của câu này không", rồi "Đồng ý" với phương án vẫn nhận kèm thư mục `Base-<mã tin>` và trạng thái riêng, để bước chuyển dữ liệu E-hiring nhập được các hồ sơ này.
+2. Ghi CMS hỏng sau khi CV và sổ đã lưu: báo thành công cho ứng viên, sổ ghi "chưa vào CMS: lỗi ghi" (tiêu chí 15). Lời người đặt: "Báo thành công (Recommended)".
+3. Gộp vào hồ sơ cũ thiếu email hoặc SĐT: BE không điền bổ sung, không sửa dòng CMS tạo. Lời người đặt: "Không điền (Recommended)".
