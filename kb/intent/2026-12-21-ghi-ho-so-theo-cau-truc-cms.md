@@ -2,6 +2,7 @@
 issue: 3
 description: "Hồ sơ nộp từ website vào thẳng CMS TalentHub theo đúng cấu trúc CMS (ứng viên, đơn, lịch sử bước, hàng đợi AI, CV đúng thư mục), mã ứng viên chung dãy; JD Word/PDF hiện được trên trang"
 type: story
+spec: kb/specs/2026-12-21-ghi-ho-so-theo-cau-truc-cms.md
 focus: P1
 jira: SAPP-31231
 ---
