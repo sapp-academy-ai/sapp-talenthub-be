@@ -55,7 +55,7 @@ describe('POST /api/applications', () => {
     const { app, google } = setup();
     await post(app).expect(201);
     const header = google.state.tabs.get('ung_tuyen_website')![0]!;
-    expect(header.some((c) => /gioi_tinh|gender|tuoi|hon_nhan|que_quan|captcha|csrf/.test(c))).toBe(false);
+    expect(header.some((c) => /gioi_tinh|gender|tuoi|hon_nhan|que_quan|captcha|csrf/.test(String(c)))).toBe(false);
   });
 
   it('ghi nhat_ky không có tên, email, SĐT của ứng viên', async () => {

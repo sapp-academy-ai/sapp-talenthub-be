@@ -14,6 +14,19 @@ export interface Drive {
   upload(input: { folderId: string; name: string; mimeType: string; content: Buffer }): Promise<UploadedFile>;
   /** Đưa file vào thùng rác (không xoá cứng, khôi phục được). */
   trash(fileId: string): Promise<void>;
+  /**
+   * Nội dung một file Google Docs dạng HTML (Drive files.export). File không phải Google Docs, đã xoá hay không có
+   * quyền: Google trả lỗi, thành AppError UPSTREAM_FAILED.
+   */
+  exportHtml(fileId: string): Promise<string>;
+}
+
+/** Mã file trong link Drive / Docs (…/d/<id>/…, ?id=<id>); không phải link Google thì null. Giống idFileDrive_ của TalentHub. */
+export function driveFileId(link: string): string | null {
+  const s = link.trim();
+  if (!/^https:\/\/(drive|docs)\.google\.com\//.test(s)) return null;
+  const m = /\/d\/([A-Za-z0-9_-]{20,})/.exec(s) ?? /[?&]id=([A-Za-z0-9_-]{20,})/.exec(s);
+  return m ? m[1]! : null;
 }
 
 export function drive(client: GoogleClient, base = { api: DRIVE_API, upload: DRIVE_UPLOAD_API }): Drive {
@@ -46,6 +59,11 @@ export function drive(client: GoogleClient, base = { api: DRIVE_API, upload: DRI
         body: JSON.stringify({ trashed: true }),
       });
       await res.body?.cancel().catch(() => undefined);
+    },
+
+    async exportHtml(fileId) {
+      const res = await client.request(`${base.api}/files/${encodeURIComponent(fileId)}/export?mimeType=text%2Fhtml`);
+      return res.text();
     },
   };
 }

@@ -18,6 +18,11 @@ export interface Sheets {
    * chuỗi bắt đầu bằng "=" không thành công thức).
    */
   appendRow(spreadsheetId: string, title: string, row: Cell[]): Promise<void>;
+  /**
+   * Đọc mọi dòng của tab, giá trị thô: số là số, ngày là số serial của Sheets (ngày từ 30/12/1899), chữ là chữ.
+   * Tab không có thì lỗi UPSTREAM_FAILED như mọi lỗi Google.
+   */
+  readValues(spreadsheetId: string, title: string): Promise<unknown[][]>;
 }
 
 /** Tên tab trong ký hiệu A1: luôn bọc nháy đơn, nháy đơn bên trong nhân đôi. */
@@ -69,6 +74,14 @@ export function sheets(client: GoogleClient, api = SHEETS_API): Sheets {
         `${base(spreadsheetId)}/values/${range}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
         { method: 'POST', headers: json, body: JSON.stringify({ values: [row] }) },
       );
+    },
+
+    async readValues(spreadsheetId, title) {
+      const range = encodeURIComponent(a1(title));
+      const body = await client.json<{ values?: unknown[][] }>(
+        `${base(spreadsheetId)}/values/${range}?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=SERIAL_NUMBER`,
+      );
+      return body.values ?? [];
     },
   };
 }

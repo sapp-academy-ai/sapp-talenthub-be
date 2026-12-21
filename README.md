@@ -1,12 +1,16 @@
 # sapp-talenthub-be
 
-BE nhận hồ sơ ứng tuyển từ trang tuyển dụng SAPP (**FE1**, repo `sapp-careers`) và lưu vào đúng chỗ **TalentHub**
-(**FE2**, repo `sapp-talenthub-demo`) đang dùng:
+BE của trang tuyển dụng SAPP (**FE1**, repo `sapp-careers`), dùng dữ liệu của **TalentHub** (**FE2**, repo
+`sapp-talenthub-demo`) trên Google Drive. BE làm hai việc:
 
-- **CV** → thư mục `03_CV_Apply` trên Google Drive (trong `SAPP TalentHub`).
-- **Thông tin form** → một dòng trong tab `ung_tuyen_website` của file `ATS_Data`.
+1. **Hiển thị tin tuyển dụng** (`GET /api/jobs`, `GET /api/jobs/:id`): đọc tin từ tab `job` của TalentHub và tab tin
+   Base (`tin_base`, do script Apps Script của HR sync từ Base E-Hiring), trả JSON cho FE1.
+2. **Nhận hồ sơ ứng tuyển** (`POST /api/applications`):
+   - **CV** → thư mục `03_CV_Apply` trên Google Drive (trong `SAPP TalentHub`).
+   - **Thông tin form** → một dòng trong tab `ung_tuyen_website` của file `ATS_Data`.
 
-BE không sửa gì của TalentHub ngoài việc thêm tab này (tự tạo nếu chưa có) và ghi một dòng vào `nhat_ky`.
+BE chỉ đọc tab `job`, `tin_base` và file JD. Ghi duy nhất vào tab `ung_tuyen_website` (tự tạo nếu chưa có) và `nhat_ky`.
+BE không gọi Base và không giữ token Base.
 Việc chuyển hồ sơ từ tab này vào `ung_vien` / `don_ung_tuyen` sẽ làm sau, khi đã xem lại FE2.
 
 ## Luồng
@@ -61,6 +65,36 @@ Trả về:
 
 `message` là lời hiện được cho ứng viên. Lỗi chi tiết chỉ nằm trong log của BE.
 
+### `GET /api/jobs`, `GET /api/jobs/:id`
+
+Hợp đồng đầy đủ (từng trường, kiểu, ví dụ): [kb/decisions/2026-12-21-hop-dong-api-tin-tuyen-dung.md](kb/decisions/2026-12-21-hop-dong-api-tin-tuyen-dung.md).
+
+- `GET /api/jobs` → `{ ok, data: { generatedAt, jobs: JobSummary[], facets: { departments, locations, jobTypes } } }`:
+  mọi tin đang hiện, tin mở gần nhất lên đầu, danh mục lọc kèm số tin.
+- `GET /api/jobs/:id` → `{ ok, data: { job: JobDetail, related: JobSummary[] } }`: `descriptionHtml` là JD đã làm sạch
+  (chỉ thẻ định dạng, link http/https/mailto), `related` tối đa 3 tin, cùng phòng ban trước.
+- Tin không hiện hay mã không có: `404 NOT_FOUND`, giống hệt nhau. Google lỗi khi chưa có bản nào: `502 UPSTREAM_FAILED`.
+- Công khai, không đăng nhập; `Cache-Control: public, max-age=60`. Chỉ trả trường tin đăng; không bao giờ trả TA phụ trách,
+  email Hiring Manager, số lượng, SLA, mã order, link Drive hay dữ liệu ứng viên.
+
+**Tin nào được hiện**
+
+| Nguồn | Điều kiện |
+|---|---|
+| TalentHub (tab `job`) | `trang_thai` = `Mở`, `che_do_hien_thi` = `Công khai`, hôm nay (giờ VN) không sau `han_dang_web`; có `ma_job`, `ten_vi_tri`, `ngay_mo`, `han_dang_web` đọc được. JD: Google Docs ở `link_jd` (không phải Docs thì JD rỗng). Thu nhập: nguyên ô `khung_luong` |
+| Base (tab `tin_base`) | Hôm nay nằm trong `ngay_mo` … `han_nop`. Cấu trúc tab: [kb/decisions/2026-12-21-sync-base-o-talenthub.md](kb/decisions/2026-12-21-sync-base-o-talenthub.md). Tab chưa có hay sai cấu trúc: bỏ nguồn Base, tin TalentHub vẫn hiện |
+
+Cùng một mã ở cả hai nguồn: dùng tin TalentHub. Mã tin chỉ gồm `A-Za-z0-9_-`.
+
+**Bộ nhớ đệm.** Tin và JD đọc lại từ Google mỗi `JOBS_CACHE_SECONDS` (mặc định 300). Nhiều lượt hỏi cùng lúc chỉ đọc
+Google một lần. Bản đệm quá hạn vẫn được trả ngay trong lúc BE đọc lại ở nền; Google lỗi thì giữ bản gần nhất. JD đọc lỗi
+cũng được nhớ một chu kỳ. Tin hết hạn biến khỏi danh sách đúng 0h giờ VN, không chờ làm mới. Khi công tắc chặn tắt, lượt
+nộp hồ sơ chờ danh sách tin tối đa 3 giây rồi nhận với tên form.
+
+**Nộp hồ sơ đối chiếu tin.** `job_id` khớp một tin đang hiện thì `ten_vi_tri` lưu theo tên của nguồn tin. Khi
+`APPLICATIONS_REJECT_UNKNOWN_JOB=true`, mã không phải tin đang hiện bị trả `400 INVALID_INPUT` ở `fields.job_id`
+trước khi tải CV. Mặc định tắt: nhận mọi mã, tên lấy từ form.
+
 ### `GET /healthz`
 
 `{ "ok": true }`. Endpoint này không gọi Google.
@@ -95,7 +129,7 @@ service account. Lý do: service account không có dung lượng Drive, nên kh
    **Desktop app**, lấy `client_id` và `client_secret`. Nếu màn hình đồng ý OAuth đang ở chế độ *External* +
    *Testing*, refresh token hết hạn sau 7 ngày, nên chọn *Internal* (chỉ tài khoản `sapp.edu.vn`).
 2. **Quyền**: tài khoản hệ thống (ví dụ `tuyendung@`, chủ sở hữu thư mục TalentHub) cần quyền **Chỉnh sửa**
-   `ATS_Data` và thư mục `03_CV_Apply`.
+   `ATS_Data` và thư mục `03_CV_Apply`, và quyền **Xem** các file JD (Google Docs trong `02_Job`) mà `link_jd` trỏ tới.
 3. **Refresh token**: chạy trên máy IT, đăng nhập bằng tài khoản hệ thống:
    ```bash
    GOOGLE_OAUTH_CLIENT_ID=... GOOGLE_OAUTH_CLIENT_SECRET=... pnpm get-refresh-token
@@ -203,7 +237,7 @@ Ngoài ra:
 
 - **Chống spam**: chưa có captcha, giới hạn số lần gửi hay chặn qua ô bẫy bot (theo quyết định 20/12/2026).
   Khi cần thì thêm vào `src/applications/router.ts`.
-- **Ghép mã job**: `job_id_web` là mã của Base, chưa ghép với `ma_job` (dạng `26001`) của TalentHub.
+- **Script sync Base → `tin_base`**: thuộc repo `sapp-talenthub-demo` (HR làm, giữ token Base).
 - **Chuyển vào `ung_vien` / `don_ung_tuyen`** và gửi email xác nhận cho ứng viên.
 
 ## Dữ liệu cá nhân
@@ -223,8 +257,16 @@ src/
   config.ts                  env (zod)
   errors.ts, logger.ts       mã lỗi; log JSON không có dữ liệu cá nhân
   google/client.ts           OAuth refresh token, gọi Google API, thử lại khi gặp 401
-  google/drive.ts            tải CV, đưa vào thùng rác
+  google/drive.ts            tải CV, đưa vào thùng rác, xuất Google Docs sang HTML
   google/sheets.ts           đọc/ghi tab
+  jobs/
+    router.ts                GET /api/jobs, GET /api/jobs/:id
+    catalog.ts               gộp hai nguồn, bộ nhớ đệm, danh mục lọc, tin liên quan, JD
+    talenthub.ts             tab job → tin (quy tắc hiện tin)
+    base-tab.ts              tab tin_base → tin
+    sanitize.ts              làm sạch HTML của JD
+    text.ts, table.ts        ngày giờ VN, slug, loại hình; đọc tab theo tên cột
+    types.ts                 dạng dữ liệu theo hợp đồng API
   applications/
     router.ts                POST /api/applications (multer, CV trong bộ nhớ)
     form.ts                  kiểm tra trường form

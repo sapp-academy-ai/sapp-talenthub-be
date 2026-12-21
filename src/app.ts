@@ -3,12 +3,16 @@ import express, { type ErrorRequestHandler } from 'express';
 import multer from 'multer';
 import { applicationsRouter, type ApplicationsRouterOptions } from './applications/router.js';
 import { AppError, ERRORS } from './errors.js';
+import type { JobCatalog } from './jobs/catalog.js';
+import { jobsRouter } from './jobs/router.js';
 import type { Logger } from './logger.js';
 
 export interface AppOptions extends ApplicationsRouterOptions {
   corsOrigins: string[];
   trustProxy: number;
   logger: Logger;
+  /** Danh sách tin cho GET /api/jobs; không có thì không mở các đường dẫn này. */
+  jobs?: JobCatalog;
 }
 
 /** Đổi lỗi của multer (file quá lớn, quá nhiều trường…) sang mã lỗi của BE. */
@@ -16,6 +20,20 @@ function fromMulter(err: multer.MulterError): AppError {
   if (err.code === 'LIMIT_FILE_SIZE') return new AppError('CV_TOO_LARGE', { fields: { file: ERRORS.CV_TOO_LARGE.message } });
   if (err.code === 'LIMIT_UNEXPECTED_FILE') return new AppError('INVALID_INPUT', { fields: { file: 'Chỉ gửi một file CV ở trường "file".' } });
   return new AppError('INVALID_INPUT', { detail: `multer ${err.code}` });
+}
+
+/**
+ * Lỗi 4xx do Express / body-parser ném (có `status`): là lỗi của yêu cầu, không phải lỗi máy chủ.
+ * Đường dẫn mã hoá sai (`/api/jobs/%`, Express ném URIError khi giải mã tham số) → 404 như mã không có;
+ * 4xx khác → INVALID_INPUT. Còn lại là lỗi thật của BE → INTERNAL.
+ */
+function fromHttpError(err: unknown): AppError {
+  const status = (err as { status?: unknown })?.status;
+  if (typeof status === 'number' && status >= 400 && status < 500) {
+    if (err instanceof URIError || status === 404) return new AppError('NOT_FOUND', { detail: 'bad path encoding' });
+    return new AppError('INVALID_INPUT', { detail: `http ${status}` });
+  }
+  return new AppError('INTERNAL', { cause: err });
 }
 
 export function createApp(options: AppOptions): express.Express {
@@ -37,6 +55,7 @@ export function createApp(options: AppOptions): express.Express {
   });
 
   app.use(applicationsRouter(options));
+  if (options.jobs) app.use(jobsRouter(options.jobs));
 
   app.use((_req, _res, next) => next(new AppError('NOT_FOUND')));
 
@@ -49,7 +68,7 @@ export function createApp(options: AppOptions): express.Express {
           ? fromMulter(err)
           : (err as { type?: string })?.type === 'entity.too.large'
             ? new AppError('INVALID_INPUT', { detail: 'body too large' })
-            : new AppError('INTERNAL', { cause: err });
+            : fromHttpError(err);
 
     // Chỉ ghi mã lỗi và lý do kỹ thuật; không ghi giá trị form hay tên file của ứng viên.
     const level = appErr.status >= 500 ? 'error' : 'warn';

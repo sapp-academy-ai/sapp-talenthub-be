@@ -37,6 +37,18 @@ const schema = z.object({
   /** ID thư mục 03_CV_Apply trên Drive. */
   CV_APPLY_FOLDER_ID: required('CV_APPLY_FOLDER_ID'),
 
+  /** Tab tin của TalentHub trong ATS_Data. Để trống = tắt nguồn TalentHub. */
+  JOBS_TALENTHUB_SHEET_NAME: z.string().trim().max(100).default('job'),
+  /** Tab tin Base do script Apps Script của HR ghi (kb/decisions/2026-12-21-sync-base-o-talenthub.md). Để trống = tắt nguồn Base. */
+  JOBS_BASE_SHEET_NAME: z.string().trim().max(100).default('tin_base'),
+  /** Bao lâu đọc lại tin và JD từ Google (giây). */
+  JOBS_CACHE_SECONDS: z.coerce.number().int().min(10).max(3600).default(300),
+  /** true: hồ sơ gửi mã không phải tin đang hiện bị từ chối. Mặc định tắt để form đang chạy (mã Base) không hỏng. */
+  APPLICATIONS_REJECT_UNKNOWN_JOB: z
+    .enum(['true', 'false', '1', '0', ''])
+    .default('false')
+    .transform((v) => v === 'true' || v === '1'),
+
   CV_MAX_SIZE_MB: z.coerce.number().int().min(1).max(25).default(10),
   /** Đuôi CV được nhận, khớp khoá cv_dinh_dang_cho_phep trong cau_hinh của TalentHub. */
   CV_ALLOWED_EXTENSIONS: z

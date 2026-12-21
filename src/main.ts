@@ -4,6 +4,7 @@ import { createApp } from './app.js';
 import { loadConfig } from './config.js';
 import { googleClient } from './google/client.js';
 import { drive } from './google/drive.js';
+import { jobCatalog } from './jobs/catalog.js';
 import { sheets } from './google/sheets.js';
 import { logger } from './logger.js';
 
@@ -16,9 +17,20 @@ const google = googleClient({
   timeoutMs: config.GOOGLE_TIMEOUT_MS,
 });
 const sheetsApi = sheets(google);
+const driveApi = drive(google);
+
+const jobs = jobCatalog({
+  sheets: sheetsApi,
+  drive: driveApi,
+  spreadsheetId: config.ATS_DATA_SPREADSHEET_ID,
+  talentHubSheet: config.JOBS_TALENTHUB_SHEET_NAME || null,
+  baseSheet: config.JOBS_BASE_SHEET_NAME || null,
+  ttlMs: config.JOBS_CACHE_SECONDS * 1000,
+  logger,
+});
 
 const service = applicationService({
-  drive: drive(google),
+  drive: driveApi,
   sheets: sheetsApi,
   intake: intakeSheet(sheetsApi, config.ATS_DATA_SPREADSHEET_ID, config.ATS_INTAKE_SHEET_NAME),
   logger,
@@ -26,6 +38,8 @@ const service = applicationService({
   intakeSheetName: config.ATS_INTAKE_SHEET_NAME,
   logSheetName: config.ATS_LOG_SHEET_NAME,
   cvFolderId: config.CV_APPLY_FOLDER_ID,
+  jobs,
+  rejectUnknownJob: config.APPLICATIONS_REJECT_UNKNOWN_JOB,
 });
 
 const app = createApp({
@@ -35,10 +49,17 @@ const app = createApp({
   corsOrigins: config.CORS_ALLOWED_ORIGINS,
   trustProxy: config.TRUST_PROXY,
   logger,
+  jobs,
 });
 
 const server = app.listen(config.PORT, () => {
-  logger.info('server_started', { port: config.PORT, intakeSheet: config.ATS_INTAKE_SHEET_NAME });
+  logger.info('server_started', {
+    port: config.PORT,
+    intakeSheet: config.ATS_INTAKE_SHEET_NAME,
+    jobsTalentHub: config.JOBS_TALENTHUB_SHEET_NAME || 'off',
+    jobsBase: config.JOBS_BASE_SHEET_NAME || 'off',
+    rejectUnknownJob: config.APPLICATIONS_REJECT_UNKNOWN_JOB,
+  });
 });
 
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
