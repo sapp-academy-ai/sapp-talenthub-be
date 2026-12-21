@@ -2,6 +2,7 @@
 issue: 1
 description: "API đọc tin tuyển dụng từ TalentHub cho trang sapp-careers, và chỉ nhận hồ sơ cho tin đang hiện"
 type: story
+spec: kb/specs/2026-12-21-api-tin-tuyen-dung.md
 focus: P1
 jira: SAPP-31231
 ---
