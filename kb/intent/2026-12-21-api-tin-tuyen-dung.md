@@ -17,7 +17,7 @@ Type: story · Focus: P1
 **để** trang tuyển dụng hiện tin thật thay cho bản chép tĩnh, và vẫn đúng khi TA chuyển dần sang TalentHub.
 
 **Bối cảnh.** Trang gốc lấy tin và JD từ Base. TalentHub giữ tin ở tab `job` của `ATS_Data`, JD là Google Docs. Đã chốt:
-sync tin Base vào một tab riêng, định kỳ và chạy tay; API gộp hai nguồn; quy tắc hiện tin như đề xuất,
+script của HR sync tin Base vào một tab riêng; API gộp hai nguồn; quy tắc hiện tin như đề xuất,
 chưa bắt buộc G2 (bước TA Lead duyệt tin đăng kênh); thông luồng trước, dữ liệu thiếu thừa chỉnh sau.
 
 **Tiêu chí chấp nhận (AC)**
@@ -27,12 +27,12 @@ chưa bắt buộc G2 (bước TA Lead duyệt tin đăng kênh); thông luồng
 4. Khi tin chưa có JD hoặc JD không đọc được, thì chi tiết vẫn trả về với JD để trống.
 5. Khi ứng viên nộp hồ sơ cho tin đang hiện, thì tên vị trí lưu theo nguồn tin; khi công tắc chặn bật, nộp cho tin không còn hiện bị từ chối và CV không được lưu.
 6. Khi nhiều người mở trang cùng lúc, thì BE không hỏi Google mỗi lượt xem, và tin mới hiện lên trong vài phút.
-7. Khi tới giờ sync hoặc người vận hành chạy tay, thì tin Base đang đăng được chép vào tab riêng, tin Base đã đóng hay hết hạn rời tab.
+7. Khi script của HR đã chép tin Base vào tab riêng, thì trang thấy các tin đó; tab chưa có hay rỗng thì trang chỉ hiện tin TalentHub.
 8. Khi cả hai nguồn đang bật, thì trang thấy tin Base và tin TalentHub cùng lúc; tắt một nguồn bằng cấu hình thì tin nguồn đó biến mất.
 
 **Không làm**
 - Phần FE: dựng trang từ API, HTML tĩnh, dữ liệu cấu trúc, sitemap (repo `sapp-careers`).
-- Sửa tab `job` hay tin trên Base; thêm cột mới cho TalentHub.
+- Gọi Base hay giữ token Base (script HR làm); sửa tab `job`; thêm cột cho TalentHub.
 - Bước duyệt G2, chống spam, email cho ứng viên.
 
 **Khẩu phần.** Một PR, 2–3 ngày.
@@ -50,7 +50,7 @@ chưa bắt buộc G2 (bước TA Lead duyệt tin đăng kênh); thông luồng
 
 **Câu hỏi**
 1. Công tắc chặn hồ sơ gửi mã tin không còn hiện có bật mặc định không?
-   - **Vì sao có câu hỏi này:** form hiện tại gửi mã Base, ví dụ `6922`. Khi sync Base chạy thì mã này khớp; khi chưa có token Base thì chưa khớp.
-   - **Mỗi phương án nghĩa là gì:** (a) bật ngay; (b) mặc định tắt, nhận như hôm nay, bật khi sync Base đã chạy.
+   - **Vì sao có câu hỏi này:** form hiện tại gửi mã Base, ví dụ `6922`. Khi tab sync của HR có tin thì mã này khớp; khi chưa có thì chưa khớp.
+   - **Mỗi phương án nghĩa là gì:** (a) bật ngay; (b) mặc định tắt, nhận như hôm nay, bật khi tab sync đã có tin.
    - **Tác động:** (a) chặn hồ sơ rác sớm nhưng hỏng form nếu sync chưa chạy; (b) không hỏng gì.
-   - **Đề xuất:** (b). Lý do: token Base chưa có.
+   - **Đề xuất:** (b). Lý do: tab sync của HR chưa có.
