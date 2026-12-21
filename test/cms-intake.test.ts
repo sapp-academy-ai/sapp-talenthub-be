@@ -341,6 +341,72 @@ describe('sửa sau review: chỉ sửa dòng của BE, tìm theo nội dung (R1
   });
 });
 
+describe('sửa sau review lượt 2: sổ đúng với những gì đã ghi (N1), không biết chắc (N2), khoá thử lại (N3), đổi hết hoặc không (N5)', () => {
+  it('đã có đơn nhưng lịch sử bước hỏng: sổ ghi đã có đơn và mã đơn, không nói "chưa có đơn"', async () => {
+    const { app, google } = setup({ tabs: cmsTabs() });
+    for (let i = 0; i < 3; i++) google.state.failNext.push({ match: /POST .*nhat_ky_giai_doan.*:append$/, status: 500 });
+    await post(app).expect(201);
+    expect(row(google.state, 'don_ung_tuyen', 2).ma_don).toBe('D26001-UV00042');
+    expect(intake(google.state)).toMatchObject({
+      trang_thai_xu_ly: 'chưa vào CMS: lỗi ghi (đã có đơn D26001-UV00042, thiếu lịch sử bước hoặc việc AI)',
+      ma_don_ats: 'D26001-UV00042',
+    });
+  });
+
+  it('gộp hồ sơ, đơn đã ghi, việc AI hỏng: sổ có mã đơn để TA không thêm trùng', async () => {
+    const { app, google } = setup({ tabs: cmsTabs({ ung_vien: [uv('UV00012', 'Tên Cũ', 'uv01@example.com', '')] }) });
+    for (let i = 0; i < 3; i++) google.state.failNext.push({ match: /POST .*hang_doi_ai.*:append$/, status: 500 });
+    await post(app).expect(201);
+    expect(intake(google.state)).toMatchObject({
+      trang_thai_xu_ly: 'chưa vào CMS: lỗi ghi (đã có đơn D26001-UV00012, thiếu lịch sử bước hoặc việc AI)',
+      ma_don_ats: 'D26001-UV00012',
+    });
+  });
+
+  it('Google ghi ứng viên rồi mất câu trả lời, đọc lại cũng hỏng: không thêm dòng thứ hai, sổ ghi "có thể đã có", giữ tên CV, vẫn hẹn kiểm mã', async () => {
+    const { app, google, scheduled } = setup({ tabs: cmsTabs() });
+    google.state.failAfterWrite.push(/POST .*ung_vien.*:append$/);
+    let once = true;
+    google.state.afterAppend = (tab) => {
+      if (tab === 'ung_vien' && once) {
+        once = false;
+        for (let i = 0; i < 3; i++) google.state.failNext.push({ match: /GET .*\/values\/'?ung_vien'?$/, status: 500 });
+      }
+    };
+    await post(app).expect(201);
+    expect(google.state.tabs.get('ung_vien')!.slice(1).map((r) => r[0])).toEqual(['UV00041', 'UV00007', 'UV00042']);
+    expect(intake(google.state)).toMatchObject({ trang_thai_xu_ly: 'chưa vào CMS: lỗi ghi (có thể đã có UV00042, chưa có đơn)', ma_don_ats: '' });
+    expect(cvFiles(google.state)[0]!.name).toBe('UV00042_CVM_Website_20122026_Nguyen_Van_A.pdf');
+    expect(scheduled).toHaveLength(3);
+  });
+
+  it('đã có dòng lịch sử bước của CMS cùng mã đơn, lần ghi đầu hỏng: BE vẫn ghi dòng của mình, không nhận nhầm dòng CMS', async () => {
+    const tabs = cmsTabs();
+    // Dòng CMS ghi khi TA thêm CV cũ (đơn đó đã bị xoá, mã UV00042 được dùng lại): cùng mã đơn, cùng bước Application.
+    tabs.nhat_ky_giai_doan.push(['2026-12-01 09:00:00', 'D26001-UV00042', '', 'Application', 'ta@example.com', 'TA thêm CV (TopCV)']);
+    const { app, google } = setup({ tabs });
+    google.state.failNext.push({ match: /POST .*nhat_ky_giai_doan.*:append$/, status: 500 });
+    await post(app).expect(201);
+    const stages = google.state.tabs.get('nhat_ky_giai_doan')!.slice(1).map((r) => [r[1], r[5]]);
+    expect(stages).toEqual([
+      ['D26001-UV00042', 'TA thêm CV (TopCV)'],
+      ['D26001-UV00042', 'Ứng tuyển qua website (WEB261220100405ABCD)'],
+    ]);
+    expect(intake(google.state).trang_thai_xu_ly).toBe('đã vào CMS');
+  });
+
+  it('trùng mã nhưng không tìm lại được đơn của BE (TA đã sửa link CV): không đổi gì cả, không gắn đơn vào nhầm người', async () => {
+    const { app, google, scheduled } = setup({ tabs: cmsTabs() });
+    await post(app).expect(201);
+    google.state.tabs.get('don_ung_tuyen')![1]![DON_HEADER.indexOf('link_cv')] = 'https://drive.google.com/file/d/khac/view';
+    google.state.tabs.get('ung_vien')!.push(uv('UV00042', 'Người Do CMS Thêm', 'cms@example.com', ''));
+    const before = JSON.stringify([...google.state.tabs]);
+    scheduled[0]!();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(JSON.stringify([...google.state.tabs])).toBe(before);
+  });
+});
+
 describe('tin không vào CMS được (AC7, tiêu chí 13, 14)', () => {
   const baseTab = [['ma_tin', 'ten_vi_tri', 'ngay_mo', 'han_nop'], ['6922', 'Tên Base', '2026-12-01', '2026-12-31']];
 
@@ -407,12 +473,14 @@ describe('ghi CMS hỏng (tiêu chí 15, rủi ro 3, 4)', () => {
     expect(intake(google.state).trang_thai_xu_ly).toBe('chưa vào CMS: lỗi ghi');
   });
 
-  it('hết thời gian ghi CMS (hạn 0 ms): không thử lại, dừng sau lần đầu', async () => {
-    const { app, google } = setup({ tabs: cmsTabs(), cmsWriteBudgetMs: 0 });
-    google.state.failNext.push({ match: /POST .*hang_doi_ai.*:append$/, status: 503 });
+  it('hết thời gian ghi CMS (hạn 0 ms): không gọi Google để ghi CMS lần nào, CV về tên mã đơn website, sổ lỗi ghi', async () => {
+    const { app, google, scheduled } = setup({ tabs: cmsTabs(), cmsWriteBudgetMs: 0 });
     await post(app).expect(201);
-    expect(google.state.tabs.get('hang_doi_ai')).toHaveLength(1);
-    expect(google.state.requests.filter((r) => r.method === 'POST' && r.url.includes('hang_doi_ai')).length).toBe(1);
+    const cmsAppends = google.state.requests.filter((r) => r.method === 'POST' && /ung_vien|don_ung_tuyen|hang_doi_ai|nhat_ky_giai_doan/.test(decodeURIComponent(r.url)));
+    expect(cmsAppends).toHaveLength(0);
+    expect(cvFiles(google.state)[0]!.name).toBe('WEB261220100405ABCD_CVM_Website_20122026_Nguyen_Van_A.pdf');
+    expect(intake(google.state)).toMatchObject({ trang_thai_xu_ly: 'chưa vào CMS: lỗi ghi', ma_don_ats: '' });
+    expect(scheduled).toHaveLength(0);
   });
 
   it('Google ghi xong rồi mới báo lỗi: lần thử lại thấy dòng đã có, không thêm đơn thứ hai', async () => {

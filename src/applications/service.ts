@@ -5,7 +5,7 @@ import type { Sheets } from '../google/sheets.js';
 import type { Logger } from '../logger.js';
 import type { CvFile } from './cv.js';
 import type { ApplicationForm } from './form.js';
-import { CmsWriteError, cmsIntake, failedWithCandidate, STATUS, type Decided, type JobTarget, type Person, type Written } from './cms-intake.js';
+import { CmsWriteError, cmsIntake, registerFields, STATUS, type Decided, type JobTarget, type Person, type Written } from './cms-intake.js';
 import { cvFileName, vnYear } from './cms-rules.js';
 import { cleanCell, type IntakeSheet } from './intake-sheet.js';
 
@@ -281,10 +281,10 @@ export function applicationService(deps: ApplicationServiceDeps): ApplicationSer
           return { written: null, status };
         }
         const toWrite = decided as Decided & { decision: Exclude<Decided['decision'], { kind: 'duplicate' }> };
-        let written: Written | null = null;
-        let partial: Written | null = null;
+        const deadline = Date.now() + cmsWriteBudgetMs;
+        let result: Written | null;
         try {
-          written = await cms.write(
+          result = await cms.write(
             {
               applicationId: id,
               jobId: target.jobId,
@@ -298,25 +298,27 @@ export function applicationService(deps: ApplicationServiceDeps): ApplicationSer
               intakeRow,
             },
             toWrite,
-            Date.now() + cmsWriteBudgetMs,
+            deadline,
           );
-          status = toWrite.decision.kind === 'merge' ? STATUS.merged : STATUS.added;
         } catch (err) {
-          partial = err instanceof CmsWriteError ? err.partial : null;
-          if (partial && partial.rows.candidate > 0) {
-            status = failedWithCandidate(partial.maUv);
-          } else if (toWrite.decision.kind === 'new') {
-            // Mã UV chưa được ghi ở đâu: CV không mang mã đó (sau này CMS có thể cấp mã ấy cho người khác).
+          result = err instanceof CmsWriteError ? err.partial : null;
+          if (result && result.issuedNew && result.rows.candidate === 0 && !result.uncertain) {
+            // Chắc chắn mã UV chưa được ghi ở đâu: CV không mang mã đó (sau này CMS có thể cấp mã ấy cho người khác).
             await cms
               .retry(() => deps.drive.rename(file.id, cvFileName(id, fileTitle, at, form.name, cv.extension)))
               .catch(() => deps.logger.error('cv_rename_failed', { applicationId: id, fileId: file.id }));
           }
         }
-        // Mã UV BE vừa cấp (đơn đủ, hay chỉ có ứng viên): kiểm trùng ngay, rồi hẹn kiểm lại.
-        const issued = toWrite.decision.kind === 'new' ? (written ?? (partial && partial.rows.candidate > 0 ? partial : null)) : null;
-        if (issued) await cms.fixCodeClash(issued).catch(() => deps.logger.error('uv_code_check_failed', { applicationId: id }));
+        // Mã UV BE vừa cấp mà có thể đã nằm trong ung_vien: kiểm trùng ngay (khi còn thời gian), rồi hẹn kiểm lại.
+        const issued = result && result.issuedNew && (result.rows.candidate > 0 || result.uncertain) ? result : null;
+        if (issued && Date.now() < deadline) {
+          await cms.fixCodeClash(issued).catch(() => deps.logger.error('uv_code_check_failed', { applicationId: id }));
+        }
+        // Trạng thái sổ tính sau lượt kiểm mã, từ những gì đã thật sự ghi (không ghi đè mã đơn mới).
+        const fields = result ? registerFields(result) : { trang_thai_xu_ly: STATUS.failed, ma_don_ats: '' };
+        status = fields.trang_thai_xu_ly;
         await cms
-          .retry(() => deps.intake.update(id, intakeRow, { trang_thai_xu_ly: written ? status : issued ? failedWithCandidate(issued.maUv) : status, ma_don_ats: written?.maDon ?? '' }))
+          .retry(() => deps.intake.update(id, intakeRow, fields))
           .then((ok) => (ok ? undefined : deps.logger.error('intake_row_not_found', { applicationId: id })))
           .catch(() => deps.logger.error('intake_update_failed', { applicationId: id }));
         return { written: issued, status };
