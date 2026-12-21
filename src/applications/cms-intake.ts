@@ -436,6 +436,13 @@ export function cmsIntake(deps: CmsIntakeDeps) {
           return changed;
         }
         if (Date.now() >= deadline) return changed; // lần kiểm hẹn sau sẽ làm
+        // Đọc lại đúng dòng ứng viên ngay trước khi ghi: TA xoá, chèn dòng trong lúc tìm các dòng kia thì không ghi gì.
+        const fresh = await retry(() => deps.sheets.readRow(deps.spreadsheetId, CMS.candidates, mine.row), deadline);
+        const cell = (c: string) => text(fresh[candidates.col(c)]);
+        if (cell('ma_uv') !== w.maUv || cell('email') !== w.person.email || cell('ho_ten') !== w.person.name) {
+          deps.logger.warn('uv_code_fix_deferred', { applicationId: w.applicationId, maUv: w.maUv });
+          return changed;
+        }
         const maUv = nextUvCode(candidates.rows.map((r) => r.get('ma_uv')));
         const maDon = `D${w.jobId}-${maUv}`;
         const cells: CellWrite[] = [

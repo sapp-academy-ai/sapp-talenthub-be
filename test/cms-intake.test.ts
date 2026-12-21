@@ -452,6 +452,40 @@ describe('sửa sau review lượt 3: bước đơn không biết chắc đã gh
   });
 });
 
+describe('sửa sau review lượt 4: đọc lại dòng ứng viên ngay trước khi đổi mã', () => {
+  it('TA xoá một dòng ứng viên đúng lúc BE đang tìm các dòng kia: lần kiểm ngay không ghi gì, dòng CMS giữ mã; lần hẹn sau đổi đúng dòng BE', async () => {
+    const { app, google, scheduled } = setup({ tabs: cmsTabs() });
+    let clash = true;
+    google.state.afterAppend = (tab) => {
+      if (tab === 'ung_vien' && clash) {
+        clash = false;
+        google.state.tabs.get('ung_vien')!.push(uv('UV00042', 'Người Do CMS Thêm', 'cms@example.com', ''));
+      }
+    };
+    let deleted = false;
+    google.state.beforeRequest = (method, url) => {
+      // Lượt tìm dòng việc AI của lần kiểm ngay: TA xoá dòng UV00041, các dòng dưới dồn lên một.
+      if (!deleted && method === 'GET' && /\/values\/'?hang_doi_ai'?!\d+:\d+$/.test(decodeURIComponent(url.pathname)) && !/!1:1$/.test(decodeURIComponent(url.pathname))) {
+        deleted = true;
+        google.state.tabs.get('ung_vien')!.splice(1, 1);
+      }
+    };
+    await post(app).expect(201);
+    const s = google.state;
+    expect(deleted).toBe(true);
+    expect(s.tabs.get('ung_vien')!.slice(1).map((r) => [r[0], r[1]])).toEqual([
+      ['UV00007', 'Người Khác'],
+      ['UV00042', 'Nguyễn Văn A'],
+      ['UV00042', 'Người Do CMS Thêm'],
+    ]);
+    scheduled[0]!();
+    await vi.waitFor(() => expect(row(s, 'ung_vien', 3).ma_uv).toBe('UV00043'));
+    expect(row(s, 'ung_vien', 3).ho_ten).toBe('Nguyễn Văn A');
+    expect(row(s, 'ung_vien', 4)).toMatchObject({ ma_uv: 'UV00042', ho_ten: 'Người Do CMS Thêm' });
+    expect(row(s, 'don_ung_tuyen', 2).ma_don).toBe('D26001-UV00043');
+  });
+});
+
 describe('tin không vào CMS được (AC7, tiêu chí 13, 14)', () => {
   const baseTab = [['ma_tin', 'ten_vi_tri', 'ngay_mo', 'han_nop'], ['6922', 'Tên Base', '2026-12-01', '2026-12-31']];
 

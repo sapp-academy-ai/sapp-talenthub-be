@@ -33,6 +33,8 @@ export interface FakeGoogleState {
   afterAppend?: (tab: string) => void;
   /** Lượt append kế tiếp khớp mẫu: Google ghi xong rồi mới trả lỗi 500 (mất đường về). */
   failAfterWrite: RegExp[];
+  /** Chạy trước mỗi lượt gọi API (giả người khác sửa Sheet đúng lúc đó). */
+  beforeRequest?: (method: string, url: URL) => void;
   /** Mỗi lần copy (chuyển sang Docs): file gốc và nội dung yêu cầu. */
   copies: { from: string; name: string; mimeType: string; parents: string[] }[];
 }
@@ -79,6 +81,7 @@ export function fakeGoogle(initialTabs: Record<string, unknown[][]> = {}, docs: 
     const url = new URL(String(input));
     const method = (init?.method ?? 'GET').toUpperCase();
     state.requests.push({ method, url: url.toString() });
+    state.beforeRequest?.(method, url);
 
     if (state.hang.some((h) => h.test(`${method} ${url.pathname}`))) {
       return new Promise<Response>((_, reject) => {
