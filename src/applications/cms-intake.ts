@@ -92,21 +92,31 @@ export interface Written {
   issuedNew: boolean;
   /** Gộp vào ứng viên có sẵn. */
   merged: boolean;
-  /** Không biết chắc dòng ứng viên đã được ghi chưa (Google ghi rồi mới mất câu trả lời, đọc lại cũng hỏng). */
-  uncertain: boolean;
+  /** Bước không biết chắc đã ghi chưa (Google ghi rồi mới mất câu trả lời, đọc lại cũng hỏng). */
+  unknown: Step[];
   /** Ghi đủ ứng viên (khi mới), đơn, lịch sử bước, việc AI. */
   complete: boolean;
 }
 
-/** Trạng thái sổ và mã đơn ghi ở sổ, tính từ những gì BE thật sự đã ghi. */
+export type Step = 'candidate' | 'application' | 'stage' | 'ai';
+
+/** Trạng thái sổ và mã đơn ghi ở sổ, tính từ những gì BE thật sự đã ghi (hay có thể đã ghi). */
 export function registerFields(w: Written): { trang_thai_xu_ly: string; ma_don_ats: string } {
   if (w.complete) return { trang_thai_xu_ly: w.merged ? STATUS.merged : STATUS.added, ma_don_ats: w.maDon };
   if (w.rows.application > 0) {
     return { trang_thai_xu_ly: `${STATUS.failed} (đã có đơn ${w.maDon}, thiếu lịch sử bước hoặc việc AI)`, ma_don_ats: w.maDon };
   }
+  if (w.unknown.includes('application')) {
+    return { trang_thai_xu_ly: `${STATUS.failed} (có thể đã có đơn ${w.maDon}, cần kiểm tra)`, ma_don_ats: w.maDon };
+  }
   if (w.issuedNew && w.rows.candidate > 0) return { trang_thai_xu_ly: failedWithCandidate(w.maUv), ma_don_ats: '' };
-  if (w.issuedNew && w.uncertain) return { trang_thai_xu_ly: `${STATUS.failed} (có thể đã có ${w.maUv}, chưa có đơn)`, ma_don_ats: '' };
+  if (w.issuedNew && w.unknown.includes('candidate')) return { trang_thai_xu_ly: `${STATUS.failed} (có thể đã có ${w.maUv}, chưa có đơn)`, ma_don_ats: '' };
   return { trang_thai_xu_ly: STATUS.failed, ma_don_ats: '' };
+}
+
+/** Mã UV BE cấp có thể đang nằm trong ung_vien (đã ghi, hay không biết chắc): cần kiểm trùng. */
+export function mayHoldNewCode(w: Written): boolean {
+  return w.issuedNew && (w.rows.candidate > 0 || w.unknown.length > 0);
 }
 
 /** Lỗi khi không biết chắc một dòng đã được thêm hay chưa. */
@@ -206,6 +216,7 @@ export function cmsIntake(deps: CmsIntakeDeps) {
       if (i > 0) {
         if (Date.now() >= deadline) break;
         await wait(delayMs);
+        if (Date.now() >= deadline) break;
         const found = await findByKey(table.title, key);
         if (found) return found;
         if (found === null) continue; // không đọc được: không thêm mù
@@ -218,7 +229,8 @@ export function cmsIntake(deps: CmsIntakeDeps) {
       }
     }
     if (maybeWritten) {
-      const found = await findByKey(table.title, key);
+      // Quá hạn thì không gọi Google nữa: coi như không biết chắc.
+      const found = Date.now() < deadline ? await findByKey(table.title, key) : null;
       if (found) return found;
       if (found === null) throw new UncertainAppend(last);
     }
@@ -287,7 +299,7 @@ export function cmsIntake(deps: CmsIntakeDeps) {
      * Hỏng thì ném CmsWriteError kèm phần đã ghi.
      */
     async write(
-      base: Omit<Written, 'maDon' | 'rows' | 'taskId' | 'issuedNew' | 'merged' | 'uncertain' | 'complete'>,
+      base: Omit<Written, 'maDon' | 'rows' | 'taskId' | 'issuedNew' | 'merged' | 'unknown' | 'complete'>,
       decided: Decided & { decision: Exclude<CandidateDecision, { kind: 'duplicate' }> },
       deadline: number,
     ): Promise<Written> {
@@ -301,12 +313,18 @@ export function cmsIntake(deps: CmsIntakeDeps) {
         rows: { candidate: 0, application: 0, stage: 0, ai: 0 },
         issuedNew: decision.kind === 'new',
         merged: decision.kind === 'merge',
-        uncertain: false,
+        unknown: [],
         complete: false,
       };
+      /** Ghi một bước; không biết chắc thì ghi nhận bước đó trước khi báo lỗi. */
+      const step = (name: Step, work: Promise<number>) =>
+        work.catch((err: unknown) => {
+          if (err instanceof UncertainAppend) w.unknown.push(name);
+          throw err;
+        });
       try {
         if (decision.kind === 'new') {
-          w.rows.candidate = await appendOnce(
+          w.rows.candidate = await step('candidate', appendOnce(
             decided.candidates,
             {
               ma_uv: maUv,
@@ -320,12 +338,9 @@ export function cmsIntake(deps: CmsIntakeDeps) {
             },
             { ma_uv: maUv, email: person.email, ho_ten: person.name },
             deadline,
-          ).catch((err: unknown) => {
-            if (err instanceof UncertainAppend) w.uncertain = true;
-            throw err;
-          });
+          ));
         }
-        w.rows.application = await appendOnce(
+        w.rows.application = await step('application', appendOnce(
           decided.applications,
           {
             ma_don: maDon,
@@ -343,11 +358,11 @@ export function cmsIntake(deps: CmsIntakeDeps) {
           },
           { ma_don: maDon, link_cv: base.linkCv },
           deadline,
-        );
+        ));
         const note = decision.kind === 'merge' ? ` · gộp hồ sơ ${maUv}` : decision.nameMatch ? ` · có thể trùng ${decision.nameMatch}` : '';
         const reason = `Ứng tuyển qua website (${base.applicationId})${note}`;
         const stages = await retry(() => readCmsHeader(deps.sheets, deps.spreadsheetId, CMS.stages, REQUIRED[CMS.stages]), deadline);
-        w.rows.stage = await appendOnce(
+        w.rows.stage = await step('stage', appendOnce(
           stages,
           {
             thoi_diem: { date: at },
@@ -360,14 +375,14 @@ export function cmsIntake(deps: CmsIntakeDeps) {
           // Khoá thử lại trùng khoá tìm lại: có mã đơn website, nên không nhận nhầm dòng CMS cùng mã đơn.
           { ma_don: maDon, ly_do: reason },
           deadline,
-        );
+        ));
         const ai = await retry(() => readCmsHeader(deps.sheets, deps.spreadsheetId, CMS.aiQueue, REQUIRED[CMS.aiQueue]), deadline);
-        w.rows.ai = await appendOnce(
+        w.rows.ai = await step('ai', appendOnce(
           ai,
           { ma_viec: w.taskId, loai: 'CHAM_CV_V31', ma_doi_tuong: maDon, trang_thai: 'Chờ', thoi_diem_tao: { date: at }, ghi_chu: 'Hồ sơ website' },
           { ma_viec: w.taskId },
           deadline,
-        );
+        ));
         w.complete = true;
       } catch (err) {
         const done = Object.entries(w.rows)
@@ -388,15 +403,15 @@ export function cmsIntake(deps: CmsIntakeDeps) {
      * + link CV; lịch sử bước: mã đơn + mã đơn website trong lý do; việc AI: mã việc; sổ: mã đơn website). Không chắc
      * dòng nào là của BE thì không sửa, chỉ ghi log. Gọi trong khoá của BE. Trả về true khi đã đổi mã.
      */
-    async fixCodeClash(w: Written): Promise<boolean> {
-      if (!w.issuedNew) return false;
+    async fixCodeClash(w: Written, deadline = Infinity): Promise<boolean> {
+      if (!mayHoldNewCode(w)) return false;
       let changed = false;
       for (let round = 0; round < 3; round++) {
         // Tiêu đề đọc trước; dòng tìm ngay trước khi ghi, để TA xoá dòng giữa chừng ít có cơ hội làm lệch chỗ ghi.
         const [apps, stages, ai] = await Promise.all(
-          [CMS.applications, CMS.stages, CMS.aiQueue].map((t) => retry(() => readCmsHeader(deps.sheets, deps.spreadsheetId, t))),
+          [CMS.applications, CMS.stages, CMS.aiQueue].map((t) => retry(() => readCmsHeader(deps.sheets, deps.spreadsheetId, t), deadline)),
         );
-        const candidates = await read(CMS.candidates);
+        const candidates = await retry(() => readCmsTable(deps.sheets, deps.spreadsheetId, CMS.candidates, REQUIRED[CMS.candidates]), deadline);
         const withCode = candidates.rows.filter((r) => text(r.get('ma_uv')) === w.maUv);
         if (withCode.length <= 1) return changed;
         const ours = withCode.filter((r) => text(r.get('email')) === w.person.email && text(r.get('ho_ten')) === w.person.name);
@@ -408,15 +423,19 @@ export function cmsIntake(deps: CmsIntakeDeps) {
         const mine = ours[0]!;
         const from = { maUv: w.maUv, maDon: w.maDon };
         const loc = (title: string, stored: number, match: (get: (c: string) => unknown) => boolean) =>
-          retry(() => locateRow(deps.sheets, deps.spreadsheetId, title, stored, match));
-        const appRow = w.rows.application > 0 ? await loc(CMS.applications, w.rows.application, (g) => text(g('ma_don')) === from.maDon && text(g('link_cv')) === w.linkCv) : 0;
-        const stageRow = w.rows.stage > 0 ? await loc(CMS.stages, w.rows.stage, (g) => text(g('ma_don')) === from.maDon && text(g('ly_do')).includes(`(${w.applicationId})`)) : 0;
-        const aiRow = w.rows.ai > 0 ? await loc(CMS.aiQueue, w.rows.ai, (g) => text(g('ma_viec')) === w.taskId) : 0;
-        // Đổi hết hoặc không đổi gì: thiếu một dòng BE đã ghi thì đổi phần còn lại sẽ gắn đơn vào nhầm người.
-        if ((w.rows.application > 0 && !appRow) || (w.rows.stage > 0 && !stageRow) || (w.rows.ai > 0 && !aiRow)) {
+          retry(() => locateRow(deps.sheets, deps.spreadsheetId, title, stored, match), deadline);
+        // Luôn tìm cả ba loại dòng theo nội dung, kể cả bước không biết chắc đã ghi chưa (không chỉ dòng đã biết).
+        const appRow = await loc(CMS.applications, w.rows.application, (g) => text(g('ma_don')) === from.maDon && text(g('link_cv')) === w.linkCv);
+        const stageRow = await loc(CMS.stages, w.rows.stage, (g) => text(g('ma_don')) === from.maDon && text(g('ly_do')).includes(`(${w.applicationId})`));
+        const aiRow = await loc(CMS.aiQueue, w.rows.ai, (g) => text(g('ma_viec')) === w.taskId);
+        // Đổi hết hoặc không đổi gì: dòng BE đã ghi mà không tìm lại được, hay dòng nào khớp nhiều hơn một, thì đổi phần
+        // còn lại sẽ gắn đơn vào nhầm người.
+        const lost = (row: number, known: number) => row < 0 || (known > 0 && row === 0);
+        if (lost(appRow, w.rows.application) || lost(stageRow, w.rows.stage) || lost(aiRow, w.rows.ai)) {
           deps.logger.error('uv_code_fix_skipped', { applicationId: w.applicationId, maUv: w.maUv });
           return changed;
         }
+        if (Date.now() >= deadline) return changed; // lần kiểm hẹn sau sẽ làm
         const maUv = nextUvCode(candidates.rows.map((r) => r.get('ma_uv')));
         const maDon = `D${w.jobId}-${maUv}`;
         const cells: CellWrite[] = [
@@ -429,7 +448,7 @@ export function cmsIntake(deps: CmsIntakeDeps) {
         w.maUv = maUv;
         w.maDon = maDon;
         w.rows = { candidate: mine.row, application: appRow, stage: stageRow, ai: aiRow };
-        w.uncertain = false;
+        w.unknown = [];
         changed = true;
         await retry(() => deps.intake.update(w.applicationId, w.intakeRow, registerFields(w)))
           .then((ok) => (ok ? undefined : deps.logger.error('intake_row_not_found', { applicationId: w.applicationId })))

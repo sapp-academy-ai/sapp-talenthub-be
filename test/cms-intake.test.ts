@@ -407,6 +407,51 @@ describe('sửa sau review lượt 2: sổ đúng với những gì đã ghi (N1
   });
 });
 
+describe('sửa sau review lượt 3: bước đơn không biết chắc đã ghi (M1)', () => {
+  /** Google ghi đơn rồi mất câu trả lời; 3 lần đọc lại tab đơn ngay sau đó đều hỏng. */
+  function lostApplicationAnswer(google: ReturnType<typeof setup>['google']) {
+    google.state.failAfterWrite.push(/POST .*don_ung_tuyen.*:append$/);
+    let once = true;
+    const before = google.state.afterAppend;
+    google.state.afterAppend = (tab) => {
+      before?.(tab);
+      if (tab === 'don_ung_tuyen' && once) {
+        once = false;
+        for (let i = 0; i < 3; i++) google.state.failNext.push({ match: /GET .*\/values\/'?don_ung_tuyen'?$/, status: 500 });
+      }
+    };
+  }
+
+  it('không trùng mã: sổ ghi "có thể đã có đơn" kèm mã đơn để TA kiểm, không thêm đơn thứ hai, vẫn hẹn kiểm mã', async () => {
+    const { app, google, scheduled } = setup({ tabs: cmsTabs() });
+    lostApplicationAnswer(google);
+    await post(app).expect(201);
+    expect(google.state.tabs.get('don_ung_tuyen')!.slice(1).map((r) => r[0])).toEqual(['D26001-UV00042']);
+    expect(intake(google.state)).toMatchObject({ trang_thai_xu_ly: 'chưa vào CMS: lỗi ghi (có thể đã có đơn D26001-UV00042, cần kiểm tra)', ma_don_ats: 'D26001-UV00042' });
+    expect(scheduled).toHaveLength(3);
+  });
+
+  it('có trùng mã: lượt đổi mã tìm được đơn theo nội dung và đổi kèm, đơn không bị gắn vào người của CMS', async () => {
+    const { app, google } = setup({ tabs: cmsTabs() });
+    let once = true;
+    google.state.afterAppend = (tab) => {
+      if (tab === 'ung_vien' && once) {
+        once = false;
+        google.state.tabs.get('ung_vien')!.push(uv('UV00042', 'Người Do CMS Thêm', 'cms@example.com', ''));
+      }
+    };
+    lostApplicationAnswer(google);
+    await post(app).expect(201);
+    expect(row(google.state, 'ung_vien', 4)).toMatchObject({ ma_uv: 'UV00043', ho_ten: 'Nguyễn Văn A' });
+    expect(row(google.state, 'ung_vien', 5)).toMatchObject({ ma_uv: 'UV00042', ho_ten: 'Người Do CMS Thêm' });
+    expect(row(google.state, 'don_ung_tuyen', 2)).toMatchObject({ ma_don: 'D26001-UV00043', ma_uv: 'UV00043' });
+    expect(intake(google.state)).toMatchObject({
+      trang_thai_xu_ly: 'chưa vào CMS: lỗi ghi (đã có đơn D26001-UV00043, thiếu lịch sử bước hoặc việc AI)',
+      ma_don_ats: 'D26001-UV00043',
+    });
+  });
+});
+
 describe('tin không vào CMS được (AC7, tiêu chí 13, 14)', () => {
   const baseTab = [['ma_tin', 'ten_vi_tri', 'ngay_mo', 'han_nop'], ['6922', 'Tên Base', '2026-12-01', '2026-12-31']];
 

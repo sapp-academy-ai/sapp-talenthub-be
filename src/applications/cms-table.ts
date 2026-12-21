@@ -87,8 +87,8 @@ export async function readCmsHeader(sheets: Sheets, spreadsheetId: string, title
 
 /**
  * Tìm lại dòng BE đã ghi, theo nội dung, không tin số dòng đã nhớ (TA có thể xoá, chèn dòng phía trên).
- * Đọc dòng đã nhớ trước; khớp thì dùng. Không khớp thì đọc cả tab: đúng một dòng khớp thì trả dòng đó, không có hay
- * nhiều hơn một thì 0 (không sửa gì).
+ * Đọc dòng đã nhớ trước; khớp thì dùng. Không khớp thì đọc cả tab: đúng một dòng khớp thì trả dòng đó, không có thì
+ * 0, nhiều hơn một thì -1 (không biết dòng nào: không sửa gì).
  */
 export async function locateRow(
   sheets: Sheets,
@@ -104,7 +104,7 @@ export async function locateRow(
   }
   const all = await readCmsTable(sheets, spreadsheetId, title);
   const found = all.rows.filter((r) => match(r.get));
-  return found.length === 1 ? found[0]!.row : 0;
+  return found.length === 1 ? found[0]!.row : found.length > 1 ? -1 : 0;
 }
 
 /**
