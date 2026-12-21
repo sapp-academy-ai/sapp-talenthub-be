@@ -51,7 +51,8 @@ kb/decisions/2026-12-21-hop-dong-api-tin-tuyen-dung.md (hợp đồng API với 
 8. Khi công tắc chặn bật và hồ sơ gửi mã không phải tin đang hiện, thì bị từ chối 400 `INVALID_INPUT` ở trường `job_id`,
    không tải CV, không ghi dòng nào. Khi công tắc tắt (mặc định), mã lạ vẫn được nhận như hiện nay. → AC5
 9. Khi nhiều lượt hỏi tới trong khoảng làm mới (mặc định 5 phút, cấu hình được), thì BE chỉ đọc Google một lần cho mỗi
-   nguồn và mỗi JD; sau khoảng đó thay đổi hiện ở lượt hỏi kế tiếp. → AC6
+   nguồn và mỗi JD (cả JD đọc lỗi); sau khoảng đó lượt hỏi kế tiếp vẫn nhận ngay bản cũ và BE đọc lại ở nền, thay đổi hiện
+   từ lượt sau đó: Google chậm không làm treo trang hay lượt nộp hồ sơ. → AC6
 10. Khi Google lỗi lúc làm mới, thì BE trả bản gần nhất nếu có; chưa từng có thì 502 `UPSTREAM_FAILED`. → AC6
 11. Khi tab sync có dòng đúng cấu trúc ở quyết định sync Base, thì tin đó hiện với địa điểm kèm địa chỉ, lương ghép từ
     min/max khi không có `luong_text`, và JD là `jd_html` đã làm sạch. → AC7

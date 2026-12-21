@@ -21,6 +21,7 @@ function iso(y: number, m: number, d: number): string | null {
  * Đọc một ngày về YYYY-MM-DD giờ VN. Nhận:
  * - số serial của Google Sheets (ngày từ 30/12/1899; phần lẻ là giờ, bỏ qua),
  * - chuỗi `YYYY-MM-DD` (có thể kèm giờ phía sau), `DD/MM/YYYY`,
+ * - dấu thời gian ISO có múi giờ (`…T17:00:00Z`, `…+00:00`): đổi sang ngày giờ VN,
  * - dấu thời gian Unix tính bằng giây (chuỗi hay số ≥ 10^9), đổi sang ngày giờ VN.
  * Không đọc được: null.
  */
@@ -37,6 +38,10 @@ export function parseDate(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const s = value.trim();
   if (/^\d{9,11}$/.test(s)) return parseDate(Number(s));
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i.test(s)) {
+    const d = new Date(s);
+    return Number.isNaN(d.getTime()) ? null : vnToday(d);
+  }
   let m = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:$|[ T])/.exec(s);
   if (m) return iso(Number(m[1]), Number(m[2]), Number(m[3]));
   m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:$|\s)/.exec(s);

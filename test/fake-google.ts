@@ -20,6 +20,8 @@ export interface FakeGoogleState {
   docs: Map<string, string>;
   /** Lỗi ép cho lượt gọi kế tiếp khớp mẫu URL. */
   failNext: { match: RegExp; status: number }[];
+  /** Lượt gọi khớp mẫu URL bị treo (không trả lời, chỉ dừng khi bị huỷ): giả Google rất chậm. */
+  hang: RegExp[];
   /** Trả 401 một lần cho lượt gọi API kế tiếp (giả token bị thu hồi). */
   revokeOnce: boolean;
   requests: { method: string; url: string }[];
@@ -32,6 +34,7 @@ export function fakeGoogle(initialTabs: Record<string, unknown[][]> = {}, docs: 
     tabs: new Map(Object.entries(initialTabs).map(([k, v]) => [k, v.map((r) => [...r])])),
     docs: new Map(Object.entries(docs)),
     failNext: [],
+    hang: [],
     revokeOnce: false,
     requests: [],
   };
@@ -51,6 +54,11 @@ export function fakeGoogle(initialTabs: Record<string, unknown[][]> = {}, docs: 
     const method = (init?.method ?? 'GET').toUpperCase();
     state.requests.push({ method, url: url.toString() });
 
+    if (state.hang.some((h) => h.test(`${method} ${url.pathname}`))) {
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal!.reason));
+      });
+    }
     const forced = state.failNext.findIndex((f) => f.match.test(`${method} ${url.pathname}`));
     if (forced >= 0) {
       const [f] = state.failNext.splice(forced, 1);

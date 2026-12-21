@@ -58,6 +58,8 @@ export interface ApplicationServiceDeps {
    * Bật: hồ sơ gửi mã không phải tin đang hiện bị từ chối trước khi tải CV. Tắt (mặc định): vẫn nhận, tên vị trí lấy từ form.
    */
   rejectUnknownJob?: boolean;
+  /** Khi công tắc tắt: chờ danh sách tin tối đa chừng này (ms), quá thì nhận hồ sơ với tên form. Mặc định 3000. */
+  jobLookupTimeoutMs?: number;
   now?: () => Date;
   newId?: (date: Date) => string;
 }
@@ -81,7 +83,18 @@ export function applicationService(deps: ApplicationServiceDeps): ApplicationSer
     if (!deps.jobs) return form.jobTitle;
     let job: { title: string } | null;
     try {
-      job = await deps.jobs.find(form.jobId);
+      const lookup = deps.jobs.find(form.jobId);
+      if (deps.rejectUnknownJob) {
+        job = await lookup;
+      } else {
+        // Công tắc tắt: tên vị trí chỉ là thông tin thêm, không để Google chậm làm treo lượt nộp.
+        lookup.catch(() => undefined);
+        let timer: NodeJS.Timeout | undefined;
+        const timeout = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('job lookup timeout')), deps.jobLookupTimeoutMs ?? 3000);
+        });
+        job = await Promise.race([lookup, timeout]).finally(() => clearTimeout(timer));
+      }
     } catch (err) {
       // Không tra được danh sách tin: khi bật chặn thì không nhận mù; khi tắt thì nhận như trước.
       if (deps.rejectUnknownJob) throw err;

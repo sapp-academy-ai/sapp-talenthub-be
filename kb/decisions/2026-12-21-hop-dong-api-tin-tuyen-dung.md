@@ -66,7 +66,7 @@ Chốt dạng dữ liệu để BE và FE làm song song. Đổi hợp đồng: 
 | `locations` | `{ "name": string, "address": string \| null }[]` | Có thể rỗng |
 | `jobType` | `{ "code": "ft" \| "pt" \| "intern" \| "fl" \| "other", "label": string }` | `label` tiếng Việt: Toàn thời gian, Bán thời gian, Thực tập, Freelancer, Khác |
 | `level` | string \| null | Cấp bậc |
-| `salary` | `{ "text": string, "min": number \| null, "max": number \| null, "currency": string \| null }` | `text` là chuỗi để hiện ("17,000,000 — 27,000,000 VNĐ", "Thương lượng"); không có thông tin: `{ "text": "Thương lượng", … null }` |
+| `salary` | `{ "text": string, "min": number \| null, "max": number \| null, "currency": string \| null }` (`currency`: mã ISO 4217 viết hoa, ví dụ `"VND"`) | `text` là chuỗi để hiện ("17,000,000 — 27,000,000 VNĐ", "Thương lượng"); không có thông tin: `{ "text": "Thương lượng", … null }` |
 | `openDate` | `YYYY-MM-DD` | Ngày bắt đầu nhận hồ sơ |
 | `deadline` | `YYYY-MM-DD` | Hạn nhận hồ sơ (tin còn hiện tới hết ngày này) |
 

@@ -112,36 +112,49 @@ export function jobCatalog(deps: JobCatalogDeps): JobCatalog {
         : Promise.resolve([]),
       deps.baseSheet ? readBase(today) : Promise.resolve([]),
     ]);
-    const ids = new Set(th.map((j) => j.id));
-    const merged = [...th];
-    for (const job of base) {
+    // Mỗi mã một tin: trùng trong cùng nguồn (hai dòng cùng mã) giữ dòng đầu; trùng giữa hai nguồn giữ tin TalentHub.
+    const ids = new Set<string>();
+    const merged: Job[] = [];
+    for (const job of [...th, ...base]) {
       if (ids.has(job.id)) {
-        deps.logger.warn('jobs_duplicate_id', { id: job.id, kept: 'talenthub' });
+        deps.logger.warn('jobs_duplicate_id', { id: job.id, dropped: job.source });
         continue;
       }
       ids.add(job.id);
       merged.push(job);
     }
     merged.sort((a, b) => (a.openDate === b.openDate ? a.title.localeCompare(b.title, 'vi') : a.openDate < b.openDate ? 1 : -1));
-    deps.logger.info('jobs_loaded', { talenthub: th.length, base: merged.length - th.length });
+    deps.logger.info('jobs_loaded', { talenthub: merged.filter((j) => j.source === 'talenthub').length, base: merged.filter((j) => j.source === 'base').length });
     return { jobs: merged, loadedAt: at.getTime(), generatedAt: vnIso(at) };
   }
 
-  /** Bản tin hiện hành: làm mới khi quá hạn; một lượt đọc Google tại một thời điểm; Google lỗi thì dùng bản cũ. */
-  async function current(): Promise<Snapshot> {
-    if (snapshot && now().getTime() - snapshot.loadedAt < deps.ttlMs) return snapshot;
+  /** Một lượt đọc Google tại một thời điểm; lỗi thì giữ bản cũ (nếu có) và ghi log. */
+  function refresh(): Promise<Snapshot> {
     loading ??= load()
       .then((fresh) => (snapshot = fresh))
+      .catch((err: unknown) => {
+        deps.logger.error('jobs_refresh_failed', {
+          detail: err instanceof Error ? err.message : 'unknown',
+          servingFrom: snapshot?.generatedAt ?? null,
+        });
+        // Lùi lại một chu kỳ trước khi thử lại, để lúc Google sập không mỗi lượt xem lại gọi Google.
+        if (snapshot) snapshot = { ...snapshot, loadedAt: now().getTime() };
+        throw err;
+      })
       .finally(() => {
         loading = undefined;
       });
-    try {
-      return await loading;
-    } catch (err) {
-      if (!snapshot) throw err;
-      deps.logger.error('jobs_refresh_failed', { detail: err instanceof Error ? err.message : 'unknown', servingFrom: snapshot.generatedAt });
-      return snapshot;
-    }
+    return loading;
+  }
+
+  /**
+   * Bản tin hiện hành. Chưa có bản nào: chờ đọc (lỗi thì 502). Đã có nhưng quá hạn: trả ngay bản cũ và làm mới ở nền,
+   * để Google chậm không làm treo trang hay lượt nộp hồ sơ.
+   */
+  async function current(): Promise<Snapshot> {
+    if (!snapshot) return refresh();
+    if (now().getTime() - snapshot.loadedAt >= deps.ttlMs) refresh().catch(() => undefined);
+    return snapshot;
   }
 
   /** Tin còn hiện ở thời điểm hỏi (bản đệm có thể được đọc từ hôm qua: tin hết hạn lúc 0h phải biến ngay). */
@@ -180,8 +193,11 @@ export function jobCatalog(deps: JobCatalogDeps): JobCatalog {
     try {
       return await exportJd(d.fileId);
     } catch (err) {
-      // Không phải Google Docs, bị xoá, hết quyền…: vẫn trả tin, JD rỗng (AC4).
+      // Không phải Google Docs, bị xoá, hết quyền…: vẫn trả tin, JD rỗng (AC4). Nhớ kết quả rỗng một chu kỳ để không
+      // gọi Drive lại ở mỗi lượt xem.
       deps.logger.warn('job_description_failed', { id: job.id, detail: err instanceof Error ? err.message : 'unknown' });
+      if (jdCache.size >= JD_CACHE_MAX) jdCache.clear();
+      jdCache.set(d.fileId, { html: '', at: now().getTime() });
       return '';
     }
   }

@@ -87,7 +87,9 @@ Hợp đồng đầy đủ (từng trường, kiểu, ví dụ): [kb/decisions/2
 Cùng một mã ở cả hai nguồn: dùng tin TalentHub. Mã tin chỉ gồm `A-Za-z0-9_-`.
 
 **Bộ nhớ đệm.** Tin và JD đọc lại từ Google mỗi `JOBS_CACHE_SECONDS` (mặc định 300). Nhiều lượt hỏi cùng lúc chỉ đọc
-Google một lần. Google lỗi khi làm mới thì trả bản gần nhất. Tin hết hạn biến khỏi danh sách đúng 0h giờ VN, không chờ làm mới.
+Google một lần. Bản đệm quá hạn vẫn được trả ngay trong lúc BE đọc lại ở nền; Google lỗi thì giữ bản gần nhất. JD đọc lỗi
+cũng được nhớ một chu kỳ. Tin hết hạn biến khỏi danh sách đúng 0h giờ VN, không chờ làm mới. Khi công tắc chặn tắt, lượt
+nộp hồ sơ chờ danh sách tin tối đa 3 giây rồi nhận với tên form.
 
 **Nộp hồ sơ đối chiếu tin.** `job_id` khớp một tin đang hiện thì `ten_vi_tri` lưu theo tên của nguồn tin. Khi
 `APPLICATIONS_REJECT_UNKNOWN_JOB=true`, mã không phải tin đang hiện bị trả `400 INVALID_INPUT` ở `fields.job_id`

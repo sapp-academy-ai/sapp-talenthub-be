@@ -22,6 +22,20 @@ function fromMulter(err: multer.MulterError): AppError {
   return new AppError('INVALID_INPUT', { detail: `multer ${err.code}` });
 }
 
+/**
+ * Lỗi 4xx do Express / body-parser ném (có `status`): là lỗi của yêu cầu, không phải lỗi máy chủ.
+ * Đường dẫn mã hoá sai (`/api/jobs/%`, Express ném URIError khi giải mã tham số) → 404 như mã không có;
+ * 4xx khác → INVALID_INPUT. Còn lại là lỗi thật của BE → INTERNAL.
+ */
+function fromHttpError(err: unknown): AppError {
+  const status = (err as { status?: unknown })?.status;
+  if (typeof status === 'number' && status >= 400 && status < 500) {
+    if (err instanceof URIError || status === 404) return new AppError('NOT_FOUND', { detail: 'bad path encoding' });
+    return new AppError('INVALID_INPUT', { detail: `http ${status}` });
+  }
+  return new AppError('INTERNAL', { cause: err });
+}
+
 export function createApp(options: AppOptions): express.Express {
   const app = express();
   app.disable('x-powered-by');
@@ -54,7 +68,7 @@ export function createApp(options: AppOptions): express.Express {
           ? fromMulter(err)
           : (err as { type?: string })?.type === 'entity.too.large'
             ? new AppError('INVALID_INPUT', { detail: 'body too large' })
-            : new AppError('INTERNAL', { cause: err });
+            : fromHttpError(err);
 
     // Chỉ ghi mã lỗi và lý do kỹ thuật; không ghi giá trị form hay tên file của ứng viên.
     const level = appErr.status >= 500 ? 'error' : 'warn';

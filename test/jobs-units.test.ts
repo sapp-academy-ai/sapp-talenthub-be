@@ -14,6 +14,10 @@ describe('parseDate', () => {
     // 1797267600 = 2026-12-15 00:00 giờ VN (2026-12-14 17:00 UTC)
     [1797267600, '2026-12-15'],
     ['1797267600', '2026-12-15'],
+    // 17:00 UTC ngày 25 là 0h ngày 26 giờ VN
+    ['2026-12-25T17:00:00Z', '2026-12-26'],
+    ['2026-12-25T16:59:59+00:00', '2026-12-25'],
+    ['2026-12-26T00:30:00+07:00', '2026-12-26'],
   ])('%s → %s', (input, out) => {
     expect(parseDate(input)).toBe(out);
   });
@@ -77,8 +81,13 @@ describe('driveFileId', () => {
 
 describe('sanitizeJobHtml', () => {
   it.each([
-    ['<a href="javascript:alert(1)">x</a>', '<a target="_blank" rel="noopener noreferrer nofollow">x</a>'],
-    ['<a href="//evil.example/x">x</a>', '<a target="_blank" rel="noopener noreferrer nofollow">x</a>'],
+    ['<a href="javascript:alert(1)">x</a>', '<span>x</span>'],
+    ['<a href=" JaVaScRiPt:alert(1)">x</a>', '<span>x</span>'],
+    ['<a href="//evil.example/x">x</a>', '<span>x</span>'],
+    ['<a href="https://www.google.com/url?q=javascript:alert(1)">x</a>', '<span>x</span>'],
+    ['<a>không link</a>', '<span>không link</span>'],
+    ['<p>x</p><body>y</body>', '<p>x</p>y'],
+    ['<!DOCTYPE html><html><head><title>t</title></head><body><p>thân</p></body></html>', '<p>thân</p>'],
     ['<a href="mailto:hr@example.com" onclick="x()" target="_self">mail</a>', '<a href="mailto:hr@example.com" target="_blank" rel="noopener noreferrer nofollow">mail</a>'],
     ['<svg><script>alert(1)</script></svg>chữ', 'chữ'],
     ['<p>a<style>p{}</style>b</p>', '<p>ab</p>'],

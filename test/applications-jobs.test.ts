@@ -71,3 +71,30 @@ describe('POST /api/applications đối chiếu với tin đang hiện', () => {
     expect(savedTitle(off.google)).toBe('Tên form gửi');
   });
 });
+
+describe('nộp hồ sơ khi Google chậm (sửa sau review, Q3)', () => {
+  it('công tắc tắt và danh sách tin chưa tải được vì Google treo: không chờ quá giới hạn, nhận với tên form', async () => {
+    const { app: a, google } = setup({ tabs: { job: JOB_TAB, nhat_ky: [['thoi_diem']] }, jobs: { jobLookupTimeoutMs: 100 } });
+    google.state.hang.push(/values\/'?job/);
+    google.state.hang.push(/values\/%27job/);
+    const started = Date.now();
+    await post(a, '26001').expect(201);
+    expect(Date.now() - started).toBeLessThan(2000);
+    expect(savedTitle(google)).toBe('Tên form gửi');
+  });
+});
+
+describe('cùng mã ở hai nguồn khi nộp hồ sơ', () => {
+  it('tên vị trí lấy theo tin TalentHub', async () => {
+    const { app: a, google } = setup({
+      tabs: {
+        job: [JOB_TAB[0]!, ['6922', 'Tên TalentHub', 'Mở', 'Công khai', '2026-12-15', '2026-12-31']],
+        tin_base: [['ma_tin', 'ten_vi_tri', 'ngay_mo', 'han_nop'], ['6922', 'Tên Base', '2026-12-01', '2026-12-31']],
+        nhat_ky: [['thoi_diem']],
+      },
+      jobs: {},
+    });
+    await post(a, '6922').expect(201);
+    expect(savedTitle(google)).toBe('Tên TalentHub');
+  });
+});

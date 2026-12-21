@@ -31,18 +31,21 @@ function amount(raw: unknown): number | null {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
-const CURRENCY_LABEL: Record<string, string> = { vnd: 'VNĐ', usd: 'USD', jpy: 'JPY', baht: 'THB' };
+/** Mã tiền tệ ISO 4217 viết hoa (hợp đồng API) từ giá trị Base, và chữ hiện trong chuỗi lương. */
+const ISO_CURRENCY: Record<string, string> = { VND: 'VND', USD: 'USD', JPY: 'JPY', BAHT: 'THB', THB: 'THB' };
+const CURRENCY_LABEL: Record<string, string> = { VND: 'VNĐ' };
 
 /** Lương: luong_text nếu có; không thì ghép "min — max <tiền tệ>" như trang Base; không có gì thì "Thương lượng". */
 export function salaryOf(r: Record<string, unknown>): JobSalary {
   const min = amount(r.luong_min);
   const max = amount(r.luong_max);
-  const currency = text(r.tien_te)?.toLowerCase() ?? null;
+  const raw = text(r.tien_te)?.toUpperCase() ?? null;
+  const currency = raw ? (ISO_CURRENCY[raw] ?? raw) : null;
   const given = text(r.luong_text);
   if (given) return { text: given, min, max, currency };
   if (min === null && max === null) return { text: 'Thương lượng', min, max, currency };
   const fmt = (n: number) => n.toLocaleString('en-US');
-  const unit = currency ? ` ${CURRENCY_LABEL[currency] ?? currency.toUpperCase()}` : '';
+  const unit = currency ? ` ${CURRENCY_LABEL[currency] ?? currency}` : '';
   const range = min !== null && max !== null ? `${fmt(min)} — ${fmt(max)}` : min !== null ? `Từ ${fmt(min)}` : `Đến ${fmt(max!)}`;
   return { text: `${range}${unit}`, min, max, currency };
 }

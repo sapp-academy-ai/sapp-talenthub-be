@@ -23,22 +23,25 @@ const OPTIONS: sanitizeHtml.IOptions = {
   transformTags: {
     // Link trong Google Docs bị bọc qua https://www.google.com/url?q=<link thật>&sa=…: lấy lại link thật.
     // Link ra ngoài mở tab mới, không gửi referrer, không truyền quyền cho trang đích.
-    a: (tagName, attribs) => {
-      let href = attribs.href ?? '';
+    a: (_tagName, attribs): sanitizeHtml.Tag => {
+      let href = (attribs.href ?? '').trim();
       try {
         const u = new URL(href);
         if (/(^|\.)google\.com$/.test(u.hostname) && u.pathname === '/url' && u.searchParams.get('q')) href = u.searchParams.get('q')!;
       } catch {
         // href tương đối hay sai dạng: để allowedSchemes quyết định
       }
-      return { tagName, attribs: { href, target: '_blank', rel: 'noopener noreferrer nofollow' } };
+      // Không có link, hay link không phải http/https/mailto tuyệt đối: thành chữ thường, không để lại thẻ <a> chết.
+      if (!/^(https?:\/\/|mailto:)/i.test(href)) return { tagName: 'span', attribs: {} };
+      return { tagName: 'a', attribs: { href, target: '_blank', rel: 'noopener noreferrer nofollow' } };
     },
   },
 };
 
 export function sanitizeJobHtml(html: string): string {
-  // Google Docs xuất cả trang <html><head><style>…: chỉ lấy phần thân.
-  const body = /<body[^>]*>([\s\S]*)<\/body>/i.exec(html)?.[1] ?? html;
+  // Google Docs xuất cả trang <html><head><style>…: chỉ lấy phần thân. Đoạn HTML thường (JD của Base) giữ nguyên cả đoạn.
+  const page = /^\s*(<!doctype[^>]*>\s*)?<html[\s>]/i.test(html);
+  const body = page ? (/<body[^>]*>([\s\S]*)<\/body>/i.exec(html)?.[1] ?? html) : html;
   return sanitizeHtml(body, OPTIONS)
     .replace(/<(p|span|div)>(\s|&nbsp;)*<\/\1>/g, '')
     .trim();

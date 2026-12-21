@@ -35,6 +35,7 @@ export interface JobsOptions {
   talentHubSheet?: string | null;
   baseSheet?: string | null;
   rejectUnknownJob?: boolean;
+  jobLookupTimeoutMs?: number;
 }
 
 export const JOBS_NOW = new Date('2026-12-21T03:00:00Z'); // 10:00 giờ VN
@@ -78,6 +79,7 @@ export function setup(
     cvFolderId: FOLDER_ID,
     jobs,
     rejectUnknownJob: opts.jobs?.rejectUnknownJob ?? false,
+    jobLookupTimeoutMs: opts.jobs?.jobLookupTimeoutMs,
     now: () => new Date('2026-12-20T03:04:05Z'), // 10:04:05 giờ VN
     newId: () => 'WEB261220100405ABCD',
   });

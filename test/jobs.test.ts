@@ -289,6 +289,9 @@ describe('bộ nhớ đệm', () => {
     expect(tabReads(google)).toBe(1);
     google.state.tabs.get('job')!.push(jobRow({ ma_job: '26002' }));
     now = new Date(JOBS_NOW.getTime() + 61_000);
+    // Quá hạn đệm: trả ngay bản cũ, làm mới ở nền; lượt sau thấy tin mới.
+    expect((await list(a).expect(200)).body.data.jobs).toHaveLength(1);
+    await new Promise((r) => setTimeout(r, 20));
     expect((await list(a).expect(200)).body.data.jobs).toHaveLength(2);
     expect(tabReads(google)).toBe(2);
   });
@@ -328,7 +331,7 @@ describe('nguồn tin Base (tab do script HR ghi)', () => {
       department: 'Marketing HO',
       locations: [{ name: 'Hà Nội (NEU)', address: 'Số 54, Lê Thanh Nghị, Hà Nội' }],
       jobType: { code: 'intern', label: 'Thực tập' },
-      salary: { text: '3,000,000 — 5,000,000 VNĐ', min: 3000000, max: 5000000, currency: 'vnd' },
+      salary: { text: '3,000,000 — 5,000,000 VNĐ', min: 3000000, max: 5000000, currency: 'VND' },
       openDate: '2026-11-26',
       deadline: '2026-12-26',
     });
@@ -393,5 +396,77 @@ describe('CORS cho API đọc', () => {
     expect(ok.headers['access-control-allow-origin']).toBe('https://careers.example.com');
     const other = await list(a).set('origin', 'https://evil.example').expect(200);
     expect(other.headers['access-control-allow-origin']).toBeUndefined();
+  });
+});
+
+describe('sửa sau review', () => {
+  it.each(['%E0%A4%A', '%', '%zz'])('Q1: đường dẫn mã hoá sai "%s": 404 NOT_FOUND, log mức warn, không phải 500', async (id) => {
+    const errors: string[] = [];
+    const warns: string[] = [];
+    const logger: Logger = { info: () => {}, warn: (m) => warns.push(m), error: (m) => errors.push(m) };
+    const { app: a, google } = app({ job: [JOB_HEADER, jobRow()] }, {}, { logger });
+    const res = await request(a).get(`/api/jobs/${id}`).expect(404);
+    expect(res.body).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: 'Không tìm thấy địa chỉ này.' } });
+    expect(errors).toEqual([]);
+    expect(warns).toEqual(['request_failed']);
+    expect(google.state.requests).toHaveLength(0);
+  });
+
+  it('Q2: JD xuất lỗi (file bị xoá) được nhớ một chu kỳ: nhiều lượt xem chỉ gọi Drive một lần', async () => {
+    const { app: a, google } = app({ job: [JOB_HEADER, jobRow()] }, {}, { docs: {} });
+    for (let i = 0; i < 3; i++) expect((await detail(a, '26001').expect(200)).body.data.job.descriptionHtml).toBe('');
+    expect(google.state.requests.filter((r) => r.url.includes('/export')).length).toBe(1);
+  });
+
+  it('Q3: bản đệm quá hạn mà Google treo: vẫn trả ngay bản cũ, không chờ', async () => {
+    let now = JOBS_NOW;
+    const { app: a, google } = app({ job: [JOB_HEADER, jobRow()] }, { now: () => now, ttlMs: 60_000 });
+    await list(a).expect(200);
+    google.state.hang.push(/values/);
+    now = new Date(JOBS_NOW.getTime() + 61_000);
+    const started = Date.now();
+    expect((await list(a).expect(200)).body.data.jobs).toHaveLength(1);
+    await detail(a, '26001').expect(200);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it('Q6: hai dòng cùng mã trong một tab: chỉ hiện một tin (dòng đầu)', async () => {
+    const { app: a } = app({
+      job: [JOB_HEADER, jobRow({ ten_vi_tri: 'Dòng đầu' }), jobRow({ ten_vi_tri: 'Dòng sau' })],
+      tin_base: [BASE_HEADER, baseRow(), baseRow({ ten_vi_tri: 'Base trùng' })],
+    });
+    const jobs = (await list(a).expect(200)).body.data.jobs as { id: string; title: string }[];
+    expect(jobs.map((j) => [j.id, j.title])).toEqual([
+      ['26001', 'Dòng đầu'],
+      ['6922', 'Marketing Intern'],
+    ]);
+  });
+
+  it.each([
+    ['thiếu mã', { ma_tin: '' }],
+    ['mã có ký tự lạ', { ma_tin: '69 22' }],
+    ['thiếu tên', { ten_vi_tri: '' }],
+    ['hạn nộp sai dạng', { han_nop: 'cuối tháng' }],
+    ['ngày mở trống', { ngay_mo: '' }],
+  ])('tin Base %s thì không hiện', async (_n, over) => {
+    const { app: a } = app({ job: [JOB_HEADER], tin_base: [BASE_HEADER, baseRow(over)] });
+    expect((await list(a).expect(200)).body.data.jobs).toEqual([]);
+  });
+
+  it('tab sync: ngày dạng số serial đọc qua API', async () => {
+    // 46351 = 2026-11-25, 46386 = 2026-12-30
+    const { app: a } = app({ job: [JOB_HEADER], tin_base: [BASE_HEADER, baseRow({ ngay_mo: 46351, han_nop: 46386 })] });
+    expect((await list(a).expect(200)).body.data.jobs[0]).toMatchObject({ openDate: '2026-11-25', deadline: '2026-12-30' });
+  });
+
+  it('nhiều lượt hỏi cùng lúc: tab sync cũng chỉ đọc một lần', async () => {
+    const { app: a, google } = app({ job: [JOB_HEADER, jobRow()], tin_base: [BASE_HEADER, baseRow()] });
+    await Promise.all([list(a), list(a), detail(a, '6922')]);
+    expect(google.state.requests.filter((r) => /\/values\/'tin_base'\?/.test(decodeURIComponent(r.url))).length).toBe(1);
+  });
+
+  it('cùng mã ở hai nguồn: chi tiết cũng là tin TalentHub', async () => {
+    const { app: a } = app({ job: [JOB_HEADER, jobRow({ ma_job: '6922', ten_vi_tri: 'Tin TalentHub' })], tin_base: [BASE_HEADER, baseRow()] });
+    expect((await detail(a, '6922').expect(200)).body.data.job).toMatchObject({ source: 'talenthub', title: 'Tin TalentHub' });
   });
 });
