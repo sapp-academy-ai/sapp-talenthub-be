@@ -1,7 +1,7 @@
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { INTAKE_COLUMNS } from '../src/applications/intake-sheet.js';
-import { PDF, setup, VALID_FIELDS, type JobsOptions } from './helpers.js';
+import { cvFiles, PDF, setup, VALID_FIELDS, type JobsOptions } from './helpers.js';
 
 /** Tab `job` tối thiểu: một tin đang hiện (26001) và một tin đã đóng (26009). */
 const JOB_TAB = [
@@ -48,7 +48,7 @@ describe('POST /api/applications đối chiếu với tin đang hiện', () => {
         ok: false,
         error: { code: 'INVALID_INPUT', message: 'Thông tin chưa hợp lệ, vui lòng kiểm tra lại.', fields: { job_id: 'Vị trí này hiện không nhận hồ sơ.' } },
       });
-      expect(google.state.files).toHaveLength(0);
+      expect(cvFiles(google.state)).toHaveLength(0);
       expect(google.state.tabs.has('ung_tuyen_website')).toBe(false);
     }
   });
@@ -56,14 +56,14 @@ describe('POST /api/applications đối chiếu với tin đang hiện', () => {
   it('công tắc bật, tin đang hiện: nhận bình thường', async () => {
     const { app: a, google } = app({ rejectUnknownJob: true });
     await post(a, '26001').expect(201);
-    expect(google.state.files).toHaveLength(1);
+    expect(cvFiles(google.state)).toHaveLength(1);
   });
 
   it('không đọc được danh sách tin: công tắc bật thì 502 và không tải CV; tắt thì vẫn nhận', async () => {
     const on = app({ rejectUnknownJob: true });
     on.google.state.failNext.push({ match: /GET \/v4\/spreadsheets\/.*values/, status: 500 });
     await post(on.app, '26001').expect(502);
-    expect(on.google.state.files).toHaveLength(0);
+    expect(cvFiles(on.google.state)).toHaveLength(0);
 
     const off = app({});
     off.google.state.failNext.push({ match: /GET \/v4\/spreadsheets\/.*values/, status: 500 });

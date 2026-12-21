@@ -25,6 +25,30 @@ export interface FakeGoogleState {
   /** Trả 401 một lần cho lượt gọi API kế tiếp (giả token bị thu hồi). */
   revokeOnce: boolean;
   requests: { method: string; url: string }[];
+  /** File Word/PDF chuyển được sang Docs: id file gốc → HTML của bản Docs tạo ra khi copy. */
+  converted: Map<string, string>;
+  /** Mỗi lượt ghi Sheets: tab, kiểu ghi (RAW / USER_ENTERED) và giá trị gửi lên đúng như BE gửi. */
+  writes: { tab: string; input: string; values: unknown[] }[];
+  /** Chạy ngay sau mỗi lượt append thành công (giả người khác ghi cùng lúc). */
+  afterAppend?: (tab: string) => void;
+  /** Lượt append kế tiếp khớp mẫu: Google ghi xong rồi mới trả lỗi 500 (mất đường về). */
+  failAfterWrite: RegExp[];
+  /** Chạy trước mỗi lượt gọi API (giả người khác sửa Sheet đúng lúc đó). */
+  beforeRequest?: (method: string, url: URL) => void;
+  /** Mỗi lần copy (chuyển sang Docs): file gốc và nội dung yêu cầu. */
+  copies: { from: string; name: string; mimeType: string; parents: string[] }[];
+}
+
+/** Giống Sheets với USER_ENTERED: chuỗi mở đầu bằng "'" là chữ, dấu nháy không lưu lại. */
+function entered(v: unknown): unknown {
+  return typeof v === 'string' && v.startsWith("'") ? v.slice(1) : v;
+}
+
+/** "B12" → [cột 1, dòng 12]. */
+function cellOf(ref: string): [number, number] {
+  const m = /^([A-Z]+)(\d+)$/.exec(ref)!;
+  const col = [...m[1]!].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+  return [col, Number(m[2])];
 }
 
 export function fakeGoogle(initialTabs: Record<string, unknown[][]> = {}, docs: Record<string, string> = {}) {
@@ -37,6 +61,10 @@ export function fakeGoogle(initialTabs: Record<string, unknown[][]> = {}, docs: 
     hang: [],
     revokeOnce: false,
     requests: [],
+    converted: new Map(),
+    writes: [],
+    failAfterWrite: [],
+    copies: [],
   };
   let validToken = '';
 
@@ -53,6 +81,7 @@ export function fakeGoogle(initialTabs: Record<string, unknown[][]> = {}, docs: 
     const url = new URL(String(input));
     const method = (init?.method ?? 'GET').toUpperCase();
     state.requests.push({ method, url: url.toString() });
+    state.beforeRequest?.(method, url);
 
     if (state.hang.some((h) => h.test(`${method} ${url.pathname}`))) {
       return new Promise<Response>((_, reject) => {
@@ -100,12 +129,55 @@ export function fakeGoogle(initialTabs: Record<string, unknown[][]> = {}, docs: 
       if (html === undefined) return json(403, { error: { status: 'PERMISSION_DENIED', message: 'Export only supports Docs Editors files.' } });
       return new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
     }
-    const trash = /^\/drive\/v3\/files\/([^/]+)$/.exec(url.pathname);
-    if (url.hostname === 'www.googleapis.com' && trash && method === 'PATCH') {
-      const file = state.files.find((f) => f.id === decodeURIComponent(trash[1]!));
+    const one = /^\/drive\/v3\/files\/([^/]+)$/.exec(url.pathname);
+    if (url.hostname === 'www.googleapis.com' && one && method === 'PATCH') {
+      const file = state.files.find((f) => f.id === decodeURIComponent(one[1]!));
       if (!file) return json(404, {});
-      file.trashed = (JSON.parse(String(init?.body)) as { trashed: boolean }).trashed;
+      const patch = JSON.parse(String(init?.body)) as { trashed?: boolean; name?: string };
+      if (patch.trashed !== undefined) file.trashed = patch.trashed;
+      if (patch.name !== undefined) file.name = patch.name;
       return json(200, { id: file.id });
+    }
+    if (url.hostname === 'www.googleapis.com' && one && method === 'GET') {
+      const id = decodeURIComponent(one[1]!);
+      if (state.docs.has(id)) return json(200, { mimeType: 'application/vnd.google-apps.document' });
+      const file = state.files.find((f) => f.id === id && !f.trashed);
+      return file ? json(200, { mimeType: file.mimeType }) : json(404, { error: { status: 'NOT_FOUND' } });
+    }
+    if (url.hostname === 'www.googleapis.com' && one && method === 'DELETE') {
+      const id = decodeURIComponent(one[1]!);
+      const at = state.files.findIndex((f) => f.id === id);
+      if (at < 0) return json(404, {});
+      state.files.splice(at, 1);
+      state.docs.delete(id);
+      return new Response(null, { status: 204 });
+    }
+    const copy = /^\/drive\/v3\/files\/([^/]+)\/copy$/.exec(url.pathname);
+    if (url.hostname === 'www.googleapis.com' && copy && method === 'POST') {
+      const src = state.files.find((f) => f.id === decodeURIComponent(copy[1]!) && !f.trashed);
+      const html = src ? state.converted.get(src.id) : undefined;
+      if (!src || html === undefined) return json(400, { error: { status: 'INVALID_ARGUMENT', message: 'conversion failed' } });
+      const meta = JSON.parse(String(init?.body)) as { name: string; mimeType: string; parents: string[] };
+      state.copies.push({ from: src.id, ...meta });
+      const id = `copy-${state.files.length + 1}`;
+      state.files.push({ id, name: meta.name, mimeType: meta.mimeType, parents: meta.parents, content: Buffer.alloc(0), trashed: false });
+      state.docs.set(id, html);
+      return json(200, { id });
+    }
+    if (url.hostname === 'www.googleapis.com' && url.pathname === '/drive/v3/files' && method === 'GET') {
+      // q = "'<cha>' in parents and name = '<tên>' and mimeType = '<folder>' and trashed = false"
+      const q = url.searchParams.get('q') ?? '';
+      const m = /^'(.*)' in parents and name = '(.*)' and mimeType = '(.*)' and trashed = false$/.exec(q);
+      if (!m) return json(400, { error: { status: 'INVALID_ARGUMENT', q } });
+      const unq = (v: string) => v.replace(/\\'/g, "'").replace(/\\\\/g, '\\');
+      const found = state.files.filter((f) => !f.trashed && f.parents.includes(unq(m[1]!)) && f.name === unq(m[2]!) && f.mimeType === unq(m[3]!));
+      return json(200, { files: found.map((f) => ({ id: f.id })) });
+    }
+    if (url.hostname === 'www.googleapis.com' && url.pathname === '/drive/v3/files' && method === 'POST') {
+      const meta = JSON.parse(String(init?.body)) as { name: string; mimeType: string; parents: string[] };
+      const id = `folder-${state.files.length + 1}`;
+      state.files.push({ id, name: meta.name, mimeType: meta.mimeType, parents: meta.parents, content: Buffer.alloc(0), trashed: false });
+      return json(200, { id });
     }
 
     // Sheets
@@ -121,23 +193,52 @@ export function fakeGoogle(initialTabs: Record<string, unknown[][]> = {}, docs: 
         state.tabs.set(title, []);
         return json(200, {});
       }
+      if (p === '/values:batchUpdate' && method === 'POST') {
+        const req = JSON.parse(String(init?.body)) as { valueInputOption: string; data: { range: string; values: unknown[][] }[] };
+        for (const d of req.data) {
+          const title = tabOf(d.range);
+          const tab = state.tabs.get(title);
+          if (!tab) return json(400, { error: { status: 'INVALID_ARGUMENT' } });
+          const [col, row] = cellOf(d.range.split('!')[1]!);
+          const v = d.values[0]![0];
+          state.writes.push({ tab: title, input: req.valueInputOption, values: [v] });
+          while (tab.length < row) tab.push([]);
+          tab[row - 1]![col] = req.valueInputOption === 'USER_ENTERED' ? entered(v) : String(v);
+        }
+        return json(200, {});
+      }
       const values = /^\/values\/([^:]+)(:append)?$/.exec(p);
       if (values) {
-        const tab = state.tabs.get(tabOf(values[1]!));
+        const title = tabOf(values[1]!);
+        const tab = state.tabs.get(title);
         if (!tab) return json(400, { error: { status: 'INVALID_ARGUMENT' } });
         if (values[2] && method === 'POST') {
           const row = (JSON.parse(String(init?.body)) as { values: unknown[][] }).values[0]!;
-          tab.push(row.map((v) => String(v)));
-          return json(200, {});
+          const input = url.searchParams.get('valueInputOption') ?? 'RAW';
+          state.writes.push({ tab: title, input, values: row });
+          tab.push(row.map((v) => (input === 'USER_ENTERED' ? entered(v) : String(v))));
+          const n = tab.length;
+          state.afterAppend?.(title);
+          const lost = state.failAfterWrite.findIndex((m) => m.test(`${method} ${url.pathname}`));
+          if (lost >= 0) {
+            state.failAfterWrite.splice(lost, 1);
+            return json(500, { error: { status: 'INTERNAL' } });
+          }
+          return json(200, { updates: { updatedRange: `'${title}'!A${n}:Z${n}` } });
         }
         if (method === 'PUT') {
           const row = (JSON.parse(String(init?.body)) as { values: unknown[][] }).values[0]!;
           tab[0] = row.map(String);
           return json(200, {});
         }
-        // "'tab'!1:1" → dòng tiêu đề; "'tab'" → cả tab.
-        const whole = !decodeURIComponent(values[1]!).includes('!');
-        if (method === 'GET') return json(200, whole ? (tab.length ? { values: tab } : {}) : tab[0] ? { values: [tab[0]] } : {});
+        // "'tab'!N:N" → dòng N (1 là tiêu đề); "'tab'" → cả tab.
+        const decoded = decodeURIComponent(values[1]!);
+        if (method === 'GET' && !decoded.includes('!')) return json(200, tab.length ? { values: tab } : {});
+        const one = /!(\d+):\1$/.exec(decoded);
+        if (method === 'GET' && one) {
+          const r = tab[Number(one[1]) - 1];
+          return json(200, r && r.length ? { values: [r] } : {});
+        }
       }
     }
     return json(404, { error: { status: 'NOT_FOUND', url: url.toString() } });

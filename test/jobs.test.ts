@@ -415,7 +415,8 @@ describe('sửa sau review', () => {
   it('Q2: JD xuất lỗi (file bị xoá) được nhớ một chu kỳ: nhiều lượt xem chỉ gọi Drive một lần', async () => {
     const { app: a, google } = app({ job: [JOB_HEADER, jobRow()] }, {}, { docs: {} });
     for (let i = 0; i < 3; i++) expect((await detail(a, '26001').expect(200)).body.data.job.descriptionHtml).toBe('');
-    expect(google.state.requests.filter((r) => r.url.includes('/export')).length).toBe(1);
+    // Mỗi lượt đọc JD hỏi Drive loại file trước rồi mới xuất; file đã xoá thì dừng ở câu hỏi đầu. Một chu kỳ: một lượt gọi.
+    expect(google.state.requests.filter((r) => /\/drive\/v3\/files\//.test(r.url)).length).toBe(1);
   });
 
   it('Q3: bản đệm quá hạn mà Google treo: vẫn trả ngay bản cũ, không chờ', async () => {
