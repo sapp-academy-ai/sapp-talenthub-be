@@ -42,8 +42,11 @@ export function cleanCell(value: Cell): Cell {
 export interface IntakeSheet {
   /** Thêm một dòng, trả về số dòng (đếm từ 1; 0 khi Google không nói). */
   append(row: IntakeRow): Promise<number>;
-  /** Sửa vài ô của một dòng đã ghi (trạng thái xử lý, mã đơn CMS). */
-  update(row: number, fields: Partial<IntakeRow>): Promise<void>;
+  /**
+   * Sửa vài ô (trạng thái xử lý, mã đơn CMS) của dòng có `ma_don_web` = `applicationId`. `row` là chỗ dòng được ghi;
+   * TA đã xoá, chèn dòng thì tìm lại theo mã. Không thấy thì không sửa gì.
+   */
+  update(applicationId: string, row: number, fields: Partial<IntakeRow>): Promise<boolean>;
 }
 
 /**
@@ -90,13 +93,23 @@ export function intakeSheet(sheets: Sheets, spreadsheetId: string, title: string
       return sheets.appendRow(spreadsheetId, title, values);
     },
 
-    async update(row, fields) {
-      if (row <= 0) return;
+    async update(applicationId, row, fields) {
       const cols = await columns();
+      const idCol = cols.indexOf('ma_don_web');
+      let target = 0;
+      if (row > 1 && String((await sheets.readRow(spreadsheetId, title, row))[idCol] ?? '').trim() === applicationId) target = row;
+      if (!target) {
+        const values = await sheets.readValues(spreadsheetId, title);
+        const at = values.findIndex((r, i) => i > 0 && String(r[idCol] ?? '').trim() === applicationId);
+        target = at > 0 ? at + 1 : 0;
+      }
+      if (!target) return false;
+      row = target;
       const cells = Object.entries(fields)
         .map(([c, v]) => ({ title, row, col: cols.indexOf(c), value: cleanCell(v as Cell) }))
         .filter((w) => w.col >= 0);
       await sheets.writeCells(spreadsheetId, cells);
+      return true;
     },
   };
 }

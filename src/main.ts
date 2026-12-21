@@ -17,7 +17,7 @@ const google = googleClient({
   timeoutMs: config.GOOGLE_TIMEOUT_MS,
 });
 const sheetsApi = sheets(google);
-const driveApi = drive(google);
+const driveApi = drive(google, undefined, (event, fields) => logger.error(event, fields));
 
 const jobs = jobCatalog({
   sheets: sheetsApi,

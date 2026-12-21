@@ -228,9 +228,14 @@ export function fakeGoogle(initialTabs: Record<string, unknown[][]> = {}, docs: 
           tab[0] = row.map(String);
           return json(200, {});
         }
-        // "'tab'!1:1" → dòng tiêu đề; "'tab'" → cả tab.
-        const whole = !decodeURIComponent(values[1]!).includes('!');
-        if (method === 'GET') return json(200, whole ? (tab.length ? { values: tab } : {}) : tab[0] ? { values: [tab[0]] } : {});
+        // "'tab'!N:N" → dòng N (1 là tiêu đề); "'tab'" → cả tab.
+        const decoded = decodeURIComponent(values[1]!);
+        if (method === 'GET' && !decoded.includes('!')) return json(200, tab.length ? { values: tab } : {});
+        const one = /!(\d+):\1$/.exec(decoded);
+        if (method === 'GET' && one) {
+          const r = tab[Number(one[1]) - 1];
+          return json(200, r && r.length ? { values: [r] } : {});
+        }
       }
     }
     return json(404, { error: { status: 'NOT_FOUND', url: url.toString() } });

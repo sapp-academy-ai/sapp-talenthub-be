@@ -74,6 +74,39 @@ export async function readCmsTable(sheets: Sheets, spreadsheetId: string, title:
   return { title, header, rows, col: (c) => index.get(c) ?? -1 };
 }
 
+/** Chỉ dòng tiêu đề (tab chỉ cần thêm dòng): một lượt đọc nhỏ thay vì cả tab. */
+export async function readCmsHeader(sheets: Sheets, spreadsheetId: string, title: string, required: readonly string[] = []): Promise<CmsTable> {
+  const header = (await sheets.readHeader(spreadsheetId, title)).map((c) => c.trim());
+  const missing = required.filter((c) => !header.includes(c));
+  if (missing.length) {
+    throw new AppError('UPSTREAM_FAILED', { detail: `tab "${title}" is missing columns: ${missing.join(', ')}` });
+  }
+  const index = new Map(header.map((c, i) => [c, i] as const));
+  return { title, header, rows: [], col: (c) => index.get(c) ?? -1 };
+}
+
+/**
+ * Tìm lại dòng BE đã ghi, theo nội dung, không tin số dòng đã nhớ (TA có thể xoá, chèn dòng phía trên).
+ * Đọc dòng đã nhớ trước; khớp thì dùng. Không khớp thì đọc cả tab: đúng một dòng khớp thì trả dòng đó, không có hay
+ * nhiều hơn một thì 0 (không sửa gì).
+ */
+export async function locateRow(
+  sheets: Sheets,
+  spreadsheetId: string,
+  title: string,
+  stored: number,
+  match: (get: (column: string) => unknown) => boolean,
+): Promise<number> {
+  const table = await readCmsHeader(sheets, spreadsheetId, title);
+  if (stored > 1) {
+    const values = await sheets.readRow(spreadsheetId, title, stored);
+    if (match((c) => (table.col(c) >= 0 ? values[table.col(c)] : undefined))) return stored;
+  }
+  const all = await readCmsTable(sheets, spreadsheetId, title);
+  const found = all.rows.filter((r) => match(r.get));
+  return found.length === 1 ? found[0]!.row : 0;
+}
+
 /**
  * Thêm một dòng theo tên cột (themDong_ của CMS): cột không có trong tab thì bỏ qua, cột của tab mà bản ghi không có
  * để trống. Trả về số dòng vừa ghi.

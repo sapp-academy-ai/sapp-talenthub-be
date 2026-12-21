@@ -5,7 +5,7 @@ import type { Sheets } from '../google/sheets.js';
 import type { Logger } from '../logger.js';
 import type { CvFile } from './cv.js';
 import type { ApplicationForm } from './form.js';
-import { cmsIntake, STATUS, type CandidateDecision, type JobTarget, type Person, type Written } from './cms-intake.js';
+import { CmsWriteError, cmsIntake, failedWithCandidate, STATUS, type Decided, type JobTarget, type Person, type Written } from './cms-intake.js';
 import { cvFileName, vnYear } from './cms-rules.js';
 import { cleanCell, type IntakeSheet } from './intake-sheet.js';
 
@@ -61,8 +61,13 @@ export interface ApplicationServiceDeps {
   jobs?: { find(id: string): Promise<{ title: string; source?: string } | null> };
   /** Hẹn một việc chạy sau `ms` (kiểm trùng mã UV lần hai). Mặc định setTimeout không giữ tiến trình. */
   schedule?: (fn: () => void, ms: number) => void;
-  /** Bao lâu sau khi ghi thì kiểm trùng mã UV lần hai (ms, mặc định 30000: lâu hơn khoá 20 giây của CMS). */
-  recheckMs?: number;
+  /**
+   * Các lần kiểm lại trùng mã UV sau khi ghi (ms). Mặc định 30 giây, 5 phút, 10 phút: lượt nhập CV Sourcing của CMS giữ
+   * khoá tới 4,5 phút và cấp mã từ danh sách đọc lúc bắt đầu, nên trùng có thể lộ ra muộn.
+   */
+  recheckDelaysMs?: number[];
+  /** Phần ghi vào CMS không bắt đầu lần thử mới sau chừng này (ms, mặc định 15000), để khoá không bị giữ lâu. */
+  cmsWriteBudgetMs?: number;
   /** Chờ đọc ứng viên, đơn để chống trùng tối đa bao lâu (ms, mặc định 10000). */
   cmsReadTimeoutMs?: number;
   /** Số lần thử mỗi bước ghi Google và khoảng chờ (ms); test đặt 0. */
@@ -92,7 +97,8 @@ export function applicationService(deps: ApplicationServiceDeps): ApplicationSer
   const now = deps.now ?? (() => new Date());
   const newId = deps.newId ?? ((d: Date) => newApplicationId(d));
   const schedule = deps.schedule ?? ((fn: () => void, ms: number) => void setTimeout(fn, ms).unref());
-  const recheckMs = deps.recheckMs ?? 30_000;
+  const recheckDelaysMs = deps.recheckDelaysMs ?? [30_000, 300_000, 600_000];
+  const cmsWriteBudgetMs = deps.cmsWriteBudgetMs ?? 15_000;
   const cms = cmsIntake({
     sheets: deps.sheets,
     drive: deps.drive,
@@ -216,12 +222,13 @@ export function applicationService(deps: ApplicationServiceDeps): ApplicationSer
         // Tên trong sổ giữ như trước (theo tin đang hiện, không thì theo form); tên file CV viết tắt theo tên tin của CMS.
         const jobTitle = lookup.title;
         const fileTitle = target.kind === 'cms' || target.kind === 'closed' ? target.title || lookup.title : lookup.title;
-        let decision: CandidateDecision | null = null;
+        let decided: Decided | null = null;
+        // Sổ ghi "lỗi ghi" trước, chỉ đổi khi CMS đã ghi xong: cập nhật sổ có hỏng thì vẫn ở thế an toàn cho TA.
         let status: string;
         if (target.kind === 'cms') {
           try {
-            decision = await within(cms.decide(person, target.jobId), deps.cmsReadTimeoutMs ?? 10_000);
-            status = decision.kind === 'duplicate' ? STATUS.duplicate : STATUS.processing;
+            decided = await within(cms.decide(person, target.jobId), deps.cmsReadTimeoutMs ?? 10_000);
+            status = decided.decision.kind === 'duplicate' ? STATUS.duplicate : STATUS.failed;
           } catch {
             deps.logger.warn('cms_read_failed', { applicationId: id });
             status = STATUS.failed;
@@ -232,6 +239,7 @@ export function applicationService(deps: ApplicationServiceDeps): ApplicationSer
 
         // 1) CV vào 03_CV_Apply/<năm>/<thư mục tin>/, tên theo quy ước CMS (mã UV khi vào CMS, mã đơn website khi không).
         const parent = await folder(await folder(deps.cvFolderId, vnYear(at)), folderName(target, lookup));
+        const decision = decided?.decision ?? null;
         const fileName = cvFileName(decision?.maUv ?? id, fileTitle, at, form.name, cv.extension);
         // Không thử lại: tải lên không an toàn khi gọi lại (hết giờ mà Google đã nhận thì sẽ có hai file).
         const file = await deps.drive.upload({ folderId: parent, name: fileName, mimeType: cv.mimeType, content: cv.content });
@@ -268,36 +276,60 @@ export function applicationService(deps: ApplicationServiceDeps): ApplicationSer
         }
 
         // 3) Hồ sơ vào CMS. Hỏng thì ứng viên vẫn nhận thành công (hồ sơ đã an toàn ở Drive và sổ), sổ ghi "lỗi ghi".
-        if (!decision || decision.kind === 'duplicate' || status !== STATUS.processing) {
-          await auditNotInCms(at, id, form.jobId);
+        if (!decided || decided.decision.kind === 'duplicate' || target.kind !== 'cms') {
+          if (decided?.decision.kind !== 'duplicate') await auditNotInCms(at, id, form.jobId);
           return { written: null, status };
         }
+        const toWrite = decided as Decided & { decision: Exclude<Decided['decision'], { kind: 'duplicate' }> };
         let written: Written | null = null;
+        let partial: Written | null = null;
         try {
           written = await cms.write(
-            { applicationId: id, jobId: target.jobId, jobTitle: fileTitle, person, at, extension: cv.extension, maUv: decision.maUv, fileId: file.id, intakeRow },
-            decision,
-            file.webViewLink,
+            {
+              applicationId: id,
+              jobId: target.jobId,
+              jobTitle: fileTitle,
+              person,
+              at,
+              extension: cv.extension,
+              maUv: toWrite.decision.maUv,
+              fileId: file.id,
+              linkCv: file.webViewLink,
+              intakeRow,
+            },
+            toWrite,
+            Date.now() + cmsWriteBudgetMs,
           );
-          status = decision.kind === 'merge' ? STATUS.merged : STATUS.added;
-        } catch {
-          status = STATUS.failed;
+          status = toWrite.decision.kind === 'merge' ? STATUS.merged : STATUS.added;
+        } catch (err) {
+          partial = err instanceof CmsWriteError ? err.partial : null;
+          if (partial && partial.rows.candidate > 0) {
+            status = failedWithCandidate(partial.maUv);
+          } else if (toWrite.decision.kind === 'new') {
+            // Mã UV chưa được ghi ở đâu: CV không mang mã đó (sau này CMS có thể cấp mã ấy cho người khác).
+            await cms
+              .retry(() => deps.drive.rename(file.id, cvFileName(id, fileTitle, at, form.name, cv.extension)))
+              .catch(() => deps.logger.error('cv_rename_failed', { applicationId: id, fileId: file.id }));
+          }
         }
-        if (written && decision.kind === 'new') {
-          await cms.fixCodeClash(written).catch(() => deps.logger.error('uv_code_check_failed', { applicationId: id }));
-        }
+        // Mã UV BE vừa cấp (đơn đủ, hay chỉ có ứng viên): kiểm trùng ngay, rồi hẹn kiểm lại.
+        const issued = toWrite.decision.kind === 'new' ? (written ?? (partial && partial.rows.candidate > 0 ? partial : null)) : null;
+        if (issued) await cms.fixCodeClash(issued).catch(() => deps.logger.error('uv_code_check_failed', { applicationId: id }));
         await cms
-          .retry(() => deps.intake.update(intakeRow, { trang_thai_xu_ly: status, ma_don_ats: written?.maDon ?? '' }))
+          .retry(() => deps.intake.update(id, intakeRow, { trang_thai_xu_ly: written ? status : issued ? failedWithCandidate(issued.maUv) : status, ma_don_ats: written?.maDon ?? '' }))
+          .then((ok) => (ok ? undefined : deps.logger.error('intake_row_not_found', { applicationId: id })))
           .catch(() => deps.logger.error('intake_update_failed', { applicationId: id }));
-        return { written: decision.kind === 'new' ? written : null, status };
+        return { written: issued, status };
       });
 
-      // Kiểm trùng mã lần hai, sau khi mọi lượt thêm ứng viên của CMS bắt đầu trước đó chắc chắn đã ghi xong.
+      // Kiểm lại trùng mã muộn hơn: lượt nhập hàng loạt của CMS có thể cấp mã từ danh sách đọc trước khi BE ghi.
       if (outcome.written) {
         const w = outcome.written;
-        schedule(() => {
-          void locked(() => cms.fixCodeClash(w)).catch(() => deps.logger.error('uv_code_check_failed', { applicationId: id }));
-        }, recheckMs);
+        for (const ms of recheckDelaysMs) {
+          schedule(() => {
+            void locked(() => cms.fixCodeClash(w)).catch(() => deps.logger.error('uv_code_check_failed', { applicationId: id }));
+          }, ms);
+        }
       }
 
       deps.logger.info('application_received', { applicationId: id, jobId: form.jobId, status: outcome.status, ms: Date.now() - started });

@@ -49,7 +49,12 @@ export function driveFileId(link: string): string | null {
   return m ? m[1]! : null;
 }
 
-export function drive(client: GoogleClient, base = { api: DRIVE_API, upload: DRIVE_UPLOAD_API }): Drive {
+/** `log`: báo việc dọn dẹp không xong (bản JD tạm còn lại) để IT xoá tay; không có thì im lặng. */
+export function drive(
+  client: GoogleClient,
+  base = { api: DRIVE_API, upload: DRIVE_UPLOAD_API },
+  log?: (event: string, fields: Record<string, string>) => void,
+): Drive {
   return {
     async upload({ folderId, name, mimeType, content }) {
       const boundary = `talenthub-${randomBytes(12).toString('hex')}`;
@@ -145,7 +150,7 @@ export function drive(client: GoogleClient, base = { api: DRIVE_API, upload: DRI
             });
             await res.body?.cancel().catch(() => undefined);
           })
-          .catch(() => undefined);
+          .catch(() => log?.('jd_temp_copy_left', { fileId: tempId }));
       }
     },
   };

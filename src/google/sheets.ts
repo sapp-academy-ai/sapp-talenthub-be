@@ -32,6 +32,8 @@ export interface Sheets {
    * nguyên chuỗi (SĐT không mất số 0 đầu, chuỗi bắt đầu bằng "=" không thành công thức).
    */
   appendRow(spreadsheetId: string, title: string, row: Cell[], input?: ValueInput): Promise<number>;
+  /** Một dòng của tab (đếm từ 1), giá trị thô như readValues; dòng trống thì []. */
+  readRow(spreadsheetId: string, title: string, row: number): Promise<unknown[]>;
   /** Ghi nhiều ô rời trong một lượt gọi. */
   writeCells(spreadsheetId: string, cells: CellWrite[], input?: ValueInput): Promise<void>;
   /**
@@ -109,6 +111,14 @@ export function sheets(client: GoogleClient, api = SHEETS_API): Sheets {
         { method: 'POST', headers: json, body: JSON.stringify({ values: [row] }) },
       );
       return firstRowOf(body.updates?.updatedRange);
+    },
+
+    async readRow(spreadsheetId, title, row) {
+      const range = encodeURIComponent(a1(title, `${row}:${row}`));
+      const body = await client.json<{ values?: unknown[][] }>(
+        `${base(spreadsheetId)}/values/${range}?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=SERIAL_NUMBER`,
+      );
+      return body.values?.[0] ?? [];
     },
 
     async writeCells(spreadsheetId, cells, input = 'RAW') {

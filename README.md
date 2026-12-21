@@ -28,7 +28,7 @@ sapp-talenthub-be
   5. Thêm một dòng vào ung_tuyen_website (nếu hỏng → CV vừa tải vào thùng rác, trả 502)
   6. Tin đang nhận: ghi ung_vien (người mới), don_ung_tuyen, nhat_ky_giai_doan, hang_doi_ai, nhat_ky
      (hỏng sau vài lần thử → vẫn 201, sổ ghi "chưa vào CMS: lỗi ghi")
-  7. Cập nhật sổ (trạng thái, mã đơn); kiểm trùng mã UV ngay và sau 30 giây
+  7. Cập nhật sổ (trạng thái, mã đơn); kiểm trùng mã UV ngay, sau 30 giây, 5 phút và 10 phút
   ▼
 201 { ok: true, data: { applicationId: "WEB261220100405ABCD" } }
 ```
@@ -131,9 +131,9 @@ trước khi tải CV. Mặc định tắt: nhận mọi mã, tên lấy từ fo
 |---|---|
 | Tin | Có trong tab `job` và không `Đóng` thì vào CMS. Không có: CV ở `<năm>/Base-<mã>/` (tin Base đang hiện) hoặc `<năm>/Khac-<mã>/`, tên bắt đầu bằng mã đơn website. `Đóng`: CV ở thư mục của tin |
 | Trùng | Email (bỏ khoảng trắng, chữ thường) hoặc 9 số cuối SĐT trùng: gộp vào ứng viên cũ, không sửa dòng của họ. Đã có đơn ở tin này: không thêm đơn. Chỉ trùng họ tên (bỏ dấu): ứng viên mới, `trang_thai_kiem_tra` = `Cần TA kiểm tra trùng`. Black list: vẫn nhận |
-| Mã | `UV` + 5 chữ số kế tiếp số lớn nhất trong `ung_vien` (chung dãy với CMS); đơn `D<mã tin>-<mã UV>`. Các lượt nộp qua BE ghi lần lượt. Trùng mã với dòng CMS tạo cùng lúc: BE đổi mã của chính mình ở mọi chỗ đã ghi và đổi tên file CV, kiểm ngay và sau 30 giây |
+| Mã | `UV` + 5 chữ số kế tiếp số lớn nhất trong `ung_vien` (chung dãy với CMS); đơn `D<mã tin>-<mã UV>`. Các lượt nộp qua BE ghi lần lượt. Trùng mã với dòng CMS tạo cùng lúc (kể cả lượt nhập CV Sourcing giữ khoá tới 4,5 phút): BE đổi mã của chính mình ở mọi chỗ đã ghi, đổi tên file CV, thêm dòng `DOI_MA_UV` vào `nhat_ky`; kiểm ngay, sau 30 giây, 5 phút, 10 phút. Dòng của BE được tìm lại theo nội dung; không chắc thì không sửa |
 | Giá trị | Đơn ở bước `Application`, nguồn `Website`, kho `CV Apply`, việc AI `CHAM_CV_V31` trạng thái `Chờ`, người làm `web:sapp-careers`. Ghi kiểu `USER_ENTERED`: ngày giờ thành ô ngày (giờ VN, theo múi giờ của bảng tính), chữ ép thành chữ |
-| Lỗi | Mỗi bước thử lại; trước khi thử lại đọc lại tab, dòng mang mã của BE đã có thì không thêm lần nữa. Đọc tab `job` quá 3 giây hay đọc `ung_vien` quá 10 giây: vẫn lưu CV và sổ, ghi "lỗi ghi" |
+| Lỗi | Mỗi bước thử lại trong 15 giây; trước khi thử lại đọc lại tab, dòng mang mã của BE đã có thì không thêm lần nữa. Sổ ghi "lỗi ghi" từ đầu, chỉ đổi khi CMS đã ghi xong; đã tạo ứng viên mà chưa có đơn thì sổ ghi kèm mã UV. Đọc tab `job` quá 3 giây hay đọc `ung_vien` quá 10 giây: vẫn lưu CV và sổ, ghi "lỗi ghi" |
 
 ## Chuẩn bị Google (một lần, IT làm)
 

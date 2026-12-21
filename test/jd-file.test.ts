@@ -3,6 +3,9 @@
  */
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
+import { googleClient } from '../src/google/client.js';
+import { drive } from '../src/google/drive.js';
+import { fakeGoogle } from './fake-google.js';
 import { setup } from './helpers.js';
 
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -76,5 +79,17 @@ describe('JD là file Word hoặc PDF', () => {
     const s = setup({ tabs: { job: JOB_TAB, nhat_ky: [['thoi_diem']] }, jobs: {}, docs: { [JD_ID]: '<p>Docs</p>' } });
     expect((await detail(s.app)).body.data.job.descriptionHtml).toBe('<p>Docs</p>');
     expect(copies(s)).toHaveLength(0);
+  });
+
+  it('xoá và bỏ thùng rác bản tạm đều hỏng: báo log jd_temp_copy_left kèm mã file để IT xoá tay', async () => {
+    const g = fakeGoogle();
+    g.state.files.push({ id: JD_ID, name: 'JD.docx', mimeType: DOCX, parents: ['p'], content: Buffer.alloc(0), trashed: false });
+    g.state.converted.set(JD_ID, '<p>x</p>');
+    const D = /DELETE \/drive\/v3\/files\/copy-/;
+    g.state.failNext.push({ match: D, status: 500 }, { match: D, status: 500 }, { match: /PATCH \/drive\/v3\/files\/copy-/, status: 500 });
+    const logs: [string, Record<string, string>][] = [];
+    const api = drive(googleClient({ clientId: 'c', clientSecret: 's', refreshToken: 'r', fetch: g.fetch }), undefined, (e, f) => logs.push([e, f]));
+    expect(await api.exportHtml(JD_ID)).toBe('<p>x</p>');
+    expect(logs).toEqual([['jd_temp_copy_left', { fileId: 'copy-2' }]]);
   });
 });

@@ -73,9 +73,10 @@ export function setup(
     /** Đồng hồ của lượt nộp (mặc định 2026-12-20 10:04:05 giờ VN). */
     submitNow?: () => Date;
     newId?: () => string;
+    cmsWriteBudgetMs?: number;
   } = {},
 ) {
-  const scheduled: (() => void)[] = [];
+  const scheduled: ((() => void) & { ms: number })[] = [];
   const g = fakeGoogle(opts.tabs ?? { nhat_ky: [['thoi_diem', 'nguoi_hoac_agent', 'hanh_dong', 'doi_tuong', 'ma_doi_tuong', 'chi_tiet']] }, opts.docs);
   const client = googleClient({ clientId: 'cid', clientSecret: 'secret', refreshToken: 'rt', fetch: g.fetch });
   const sheetsApi = sheets(client);
@@ -108,7 +109,8 @@ export function setup(
     now: opts.submitNow ?? (() => new Date('2026-12-20T03:04:05Z')), // 10:04:05 giờ VN
     newId: opts.newId ?? (() => 'WEB261220100405ABCD'),
     retryDelayMs: 0,
-    schedule: (fn) => void scheduled.push(fn),
+    cmsWriteBudgetMs: opts.cmsWriteBudgetMs,
+    schedule: (fn, ms) => void scheduled.push(Object.assign(fn, { ms })),
   });
   const app = createApp({
     service,
