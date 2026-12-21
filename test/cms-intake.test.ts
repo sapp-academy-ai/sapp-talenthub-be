@@ -1,0 +1,404 @@
+/**
+ * Hồ sơ website ghi theo cấu trúc CMS TalentHub (spec kb/specs/2026-12-21-ghi-ho-so-theo-cau-truc-cms.md).
+ * Tên tab, cột và giá trị lấy theo CMS sapp-talenthub-test ngày 21/12/2026. Dữ liệu giả, không phải người thật.
+ */
+import request from 'supertest';
+import { describe, expect, it, vi } from 'vitest';
+import { INTAKE_COLUMNS } from '../src/applications/intake-sheet.js';
+import type { FakeGoogleState } from './fake-google.js';
+import { cvFiles, FOLDER_ID, folderPath, PDF, setup, VALID_FIELDS } from './helpers.js';
+
+const UV_HEADER = ['ma_uv', 'ho_ten', 'email', 'sdt', 'link_linkedin', 'ky_nang_tom_tat', 'kinh_nghiem_nam', 'nguon_dau_tien', 'kho', 'dong_y_du_lieu', 'ngay_tao', 'link_portfolio', 'black_list'];
+const DON_HEADER = ['ma_don', 'ma_uv', 'ma_job', 'nguon', 'utm', 'link_cv', 'ngay_nop', 'da_gui_xac_nhan', 'giai_doan', 'ngay_vao_giai_doan', 'trang_thai_kiem_tra', 'ta_da_xem', 'ly_do_tu_choi'];
+const NKGD_HEADER = ['thoi_diem', 'ma_don', 'giai_doan_cu', 'giai_doan_moi', 'nguoi_lam', 'ly_do'];
+const AI_HEADER = ['ma_viec', 'loai', 'ma_doi_tuong', 'trang_thai', 'thoi_diem_tao', 'thoi_diem_xong', 'ghi_chu'];
+const LOG_HEADER = ['thoi_diem', 'nguoi_hoac_agent', 'hanh_dong', 'doi_tuong', 'ma_doi_tuong', 'chi_tiet'];
+const JOB_HEADER = ['ma_job', 'ten_vi_tri', 'trang_thai', 'che_do_hien_thi', 'ngay_mo', 'han_dang_web'];
+
+/** Một ứng viên có sẵn trong CMS. */
+function uv(ma: string, ten: string, email: string, sdt: string, blackList = false): unknown[] {
+  return [ma, ten, email, sdt, '', '', '', 'TopCV', 'CV Apply', true, 46000, '', blackList];
+}
+
+function cmsTabs(over: { ung_vien?: unknown[][]; don_ung_tuyen?: unknown[][]; job?: unknown[][]; extra?: Record<string, unknown[][]> } = {}) {
+  return {
+    job: over.job ?? [
+      JOB_HEADER,
+      ['26001', 'Chuyên viên Marketing', 'Mở', 'Công khai', '2026-12-15', '2026-12-31'],
+      ['26002', 'Tin nháp', 'Nháp', 'Nội bộ', '2026-12-15', '2026-12-31'],
+      ['26009', 'Tin đã đóng', 'Đóng', 'Công khai', '2026-12-15', '2026-12-31'],
+    ],
+    ung_vien: [UV_HEADER, ...(over.ung_vien ?? [uv('UV00041', 'Người Có Sẵn', 'co.san@example.com', '0912000111'), uv('UV00007', 'Người Khác', 'khac@example.com', '0912000222')])],
+    don_ung_tuyen: [DON_HEADER, ...(over.don_ung_tuyen ?? [])],
+    nhat_ky_giai_doan: [NKGD_HEADER],
+    hang_doi_ai: [AI_HEADER],
+    nhat_ky: [LOG_HEADER],
+    ...over.extra,
+  };
+}
+
+function post(a: ReturnType<typeof setup>['app'], fields: Record<string, string> = {}) {
+  let req = request(a).post('/api/applications');
+  for (const [k, v] of Object.entries({ ...VALID_FIELDS, job_id: '26001', job_title: 'Tên form gửi', ...fields })) req = req.field(k, v);
+  return req.attach('file', PDF, 'CV của tôi.pdf');
+}
+
+/** Dòng `n` (đếm từ 1, dòng 1 là tiêu đề) của tab, theo tên cột. */
+function row(state: FakeGoogleState, tab: string, n: number): Record<string, unknown> {
+  const t = state.tabs.get(tab)!;
+  return Object.fromEntries(t[0]!.map((c, i) => [String(c), t[n - 1]![i] ?? '']));
+}
+
+function intake(state: FakeGoogleState): Record<string, unknown> {
+  const t = state.tabs.get('ung_tuyen_website')!;
+  return Object.fromEntries(INTAKE_COLUMNS.map((c, i) => [c, t[t.length - 1]![i] ?? '']));
+}
+
+describe('hồ sơ website vào CMS: người mới, tin đang mở', () => {
+  it('ghi ung_vien, don_ung_tuyen, lịch sử bước, việc AI, nhat_ky đúng cột và giá trị của CMS; CV đúng thư mục, đúng tên', async () => {
+    const { app, google, scheduled } = setup({ tabs: cmsTabs() });
+    await post(app).expect(201);
+    const s = google.state;
+
+    expect(s.tabs.get('ung_vien')).toHaveLength(4);
+    expect(row(s, 'ung_vien', 4)).toEqual({
+      ma_uv: 'UV00042',
+      ho_ten: 'Nguyễn Văn A',
+      email: 'uv01@example.com',
+      sdt: '0901234567',
+      link_linkedin: '',
+      ky_nang_tom_tat: '',
+      kinh_nghiem_nam: '',
+      nguon_dau_tien: 'Website',
+      kho: 'CV Apply',
+      dong_y_du_lieu: true,
+      ngay_tao: '2026-12-20 10:04:05',
+      link_portfolio: '',
+      black_list: '',
+    });
+
+    const cv = cvFiles(s)[0]!;
+    expect(folderPath(s, cv.id)).toEqual([FOLDER_ID, '2026', '26001']);
+    expect(cv.name).toBe('UV00042_CVM_Website_20122026_Nguyen_Van_A.pdf');
+
+    expect(row(s, 'don_ung_tuyen', 2)).toEqual({
+      ma_don: 'D26001-UV00042',
+      ma_uv: 'UV00042',
+      ma_job: '26001',
+      nguon: 'Website',
+      utm: 'utm_source=facebook',
+      link_cv: `https://drive.google.com/file/d/${cv.id}/view`,
+      ngay_nop: '2026-12-20 10:04:05',
+      da_gui_xac_nhan: false,
+      giai_doan: 'Application',
+      ngay_vao_giai_doan: '2026-12-20 10:04:05',
+      trang_thai_kiem_tra: '',
+      ta_da_xem: false,
+      ly_do_tu_choi: '',
+    });
+    expect(s.tabs.get('nhat_ky_giai_doan')![1]).toEqual([
+      '2026-12-20 10:04:05',
+      'D26001-UV00042',
+      '',
+      'Application',
+      'web:sapp-careers',
+      'Ứng tuyển qua website (WEB261220100405ABCD)',
+    ]);
+    const ai = row(s, 'hang_doi_ai', 2);
+    expect(ai).toMatchObject({ loai: 'CHAM_CV_V31', ma_doi_tuong: 'D26001-UV00042', trang_thai: 'Chờ', thoi_diem_tao: '2026-12-20 10:04:05', ghi_chu: 'Hồ sơ website' });
+    expect(ai.ma_viec).toMatch(/^AI261220100405\d{7}$/);
+    expect(s.tabs.get('nhat_ky')![1]).toEqual(['2026-12-20 10:04:05', 'web:sapp-careers', 'THEM_UV', 'don_ung_tuyen', 'D26001-UV00042', 'Job 26001; nguồn Website; hồ sơ mới']);
+
+    expect(intake(s)).toMatchObject({ trang_thai_xu_ly: 'đã vào CMS', ma_don_ats: 'D26001-UV00042' });
+    expect(scheduled).toHaveLength(1);
+  });
+
+  it('ghi kiểu USER_ENTERED: ngày gửi không nháy (thành ô ngày), chữ gửi kèm nháy (SĐT giữ số 0, không thành công thức)', async () => {
+    const { app, google } = setup({ tabs: cmsTabs() });
+    await post(app).expect(201);
+    const w = google.state.writes.find((x) => x.tab === 'ung_vien')!;
+    expect(w.input).toBe('USER_ENTERED');
+    expect(w.values.slice(0, 4)).toEqual(["'UV00042", "'Nguyễn Văn A", "'uv01@example.com", "'0901234567"]);
+    expect(w.values[UV_HEADER.indexOf('ngay_tao')]).toBe('2026-12-20 10:04:05');
+    expect(w.values[UV_HEADER.indexOf('dong_y_du_lieu')]).toBe(true);
+  });
+
+  it('không có họ tên, email, SĐT trong nhat_ky, lịch sử bước, việc AI', async () => {
+    const { app, google } = setup({ tabs: cmsTabs() });
+    await post(app).expect(201);
+    for (const tab of ['nhat_ky', 'nhat_ky_giai_doan', 'hang_doi_ai']) {
+      expect(JSON.stringify(google.state.tabs.get(tab))).not.toMatch(/Nguyễn|Nguyen|example\.com|0901/);
+    }
+  });
+
+  it('tin Nháp vẫn tạo đơn như CMS (CMS chỉ chặn tin Đóng)', async () => {
+    const { app, google } = setup({ tabs: cmsTabs() });
+    await post(app, { job_id: '26002' }).expect(201);
+    expect(row(google.state, 'don_ung_tuyen', 2).ma_don).toBe('D26002-UV00042');
+  });
+});
+
+describe('hồ sơ trùng (quyết định 2.b)', () => {
+  it('email trùng (khác hoa thường, có khoảng trắng): gộp vào UV cũ, không thêm dòng ung_vien', async () => {
+    const { app, google, scheduled } = setup({ tabs: cmsTabs({ ung_vien: [uv('UV00012', 'Tên Cũ', ' UV01@Example.COM ', '0999888777')] }) });
+    await post(app).expect(201);
+    const s = google.state;
+    expect(s.tabs.get('ung_vien')).toHaveLength(2);
+    expect(row(s, 'ung_vien', 2)).toMatchObject({ ma_uv: 'UV00012', ho_ten: 'Tên Cũ', sdt: '0999888777' }); // không điền bổ sung
+    expect(row(s, 'don_ung_tuyen', 2)).toMatchObject({ ma_don: 'D26001-UV00012', ma_uv: 'UV00012' });
+    expect(cvFiles(s)[0]!.name).toBe('UV00012_CVM_Website_20122026_Nguyen_Van_A.pdf');
+    expect(s.tabs.get('nhat_ky_giai_doan')![1]![5]).toBe('Ứng tuyển qua website (WEB261220100405ABCD) · gộp hồ sơ UV00012');
+    expect(s.tabs.get('nhat_ky')![1]![5]).toBe('Job 26001; nguồn Website; gộp hồ sơ cũ');
+    expect(intake(s)).toMatchObject({ trang_thai_xu_ly: 'đã vào CMS: gộp hồ sơ', ma_don_ats: 'D26001-UV00012' });
+    expect(scheduled).toHaveLength(0);
+  });
+
+  it('SĐT trùng theo 9 số cuối (+84, dấu cách) khi email khác: gộp', async () => {
+    const { app, google } = setup({ tabs: cmsTabs({ ung_vien: [uv('UV00015', 'Tên Cũ', 'khac@example.com', '+84 901 234 567')] }) });
+    await post(app).expect(201);
+    expect(google.state.tabs.get('ung_vien')).toHaveLength(2);
+    expect(row(google.state, 'don_ung_tuyen', 2).ma_uv).toBe('UV00015');
+  });
+
+  it('email trùng UV này, SĐT trùng UV khác: theo email', async () => {
+    const tabs = cmsTabs({ ung_vien: [uv('UV00020', 'A', 'x@example.com', '0901234567'), uv('UV00021', 'B', 'uv01@example.com', '0911111111')] });
+    const { app, google } = setup({ tabs });
+    await post(app).expect(201);
+    expect(row(google.state, 'don_ung_tuyen', 2).ma_uv).toBe('UV00021');
+  });
+
+  it('đã có đơn ở chính tin này: không thêm đơn, lịch sử bước, việc AI; sổ ghi trùng đơn và mã đơn đang có', async () => {
+    const tabs = cmsTabs({
+      ung_vien: [uv('UV00012', 'Tên Cũ', 'uv01@example.com', '')],
+      don_ung_tuyen: [['D26001-UV00012', 'UV00012', 26001, 'TopCV', '', '', 46000, true, 'CV screening', 46000, '', true, '']],
+    });
+    const { app, google } = setup({ tabs });
+    await post(app).expect(201);
+    const s = google.state;
+    expect(s.tabs.get('don_ung_tuyen')).toHaveLength(2);
+    expect(s.tabs.get('nhat_ky_giai_doan')).toHaveLength(1);
+    expect(s.tabs.get('hang_doi_ai')).toHaveLength(1);
+    expect(cvFiles(s)[0]!.name).toBe('UV00012_CVM_Website_20122026_Nguyen_Van_A.pdf');
+    expect(intake(s)).toMatchObject({ trang_thai_xu_ly: 'trùng đơn', ma_don_ats: 'D26001-UV00012' });
+  });
+
+  it('chỉ trùng họ tên (bỏ dấu, hoa thường): ứng viên mới, đơn đánh dấu cần TA kiểm tra', async () => {
+    const { app, google } = setup({ tabs: cmsTabs({ ung_vien: [uv('UV00003', 'nguyen  van A', 'khac@example.com', '0912000999')] }) });
+    await post(app).expect(201);
+    const s = google.state;
+    expect(row(s, 'ung_vien', 3).ma_uv).toBe('UV00004');
+    expect(row(s, 'don_ung_tuyen', 2)).toMatchObject({ ma_don: 'D26001-UV00004', trang_thai_kiem_tra: 'Cần TA kiểm tra trùng' });
+    expect(s.tabs.get('nhat_ky_giai_doan')![1]![5]).toBe('Ứng tuyển qua website (WEB261220100405ABCD) · có thể trùng UV00003');
+  });
+
+  it('không trùng gì: trang_thai_kiem_tra để trống', async () => {
+    const { app, google } = setup({ tabs: cmsTabs() });
+    await post(app).expect(201);
+    expect(row(google.state, 'don_ung_tuyen', 2).trang_thai_kiem_tra).toBe('');
+  });
+
+  it('người trùng đang trong Black list: vẫn nhận, nhat_ky ghi cảnh báo', async () => {
+    const { app, google } = setup({ tabs: cmsTabs({ ung_vien: [uv('UV00012', 'Tên Cũ', 'uv01@example.com', '', true)] }) });
+    await post(app).expect(201);
+    expect(row(google.state, 'don_ung_tuyen', 2).ma_don).toBe('D26001-UV00012');
+    expect(google.state.tabs.get('nhat_ky')![1]![5]).toBe('Job 26001; nguồn Website; gộp hồ sơ cũ; UV trong Black list');
+  });
+});
+
+describe('mã UV chung một dãy với CMS (AC5)', () => {
+  it('hai người nộp cùng lúc: hai mã khác nhau', async () => {
+    let n = 0;
+    const { app, google } = setup({ tabs: cmsTabs(), newId: () => `WEB2612201004050${++n}` });
+    await Promise.all([post(app, { email: 'mot@example.com', phone: '0911000001', name: 'Người Một' }), post(app, { email: 'hai@example.com', phone: '0911000002', name: 'Người Hai' })]);
+    const codes = google.state.tabs.get('ung_vien')!.slice(1).map((r) => r[0]);
+    expect(codes).toEqual(['UV00041', 'UV00007', 'UV00042', 'UV00043']);
+    expect(google.state.tabs.get('don_ung_tuyen')!.slice(1).map((r) => r[0])).toEqual(['D26001-UV00042', 'D26001-UV00043']);
+  });
+
+  it('mã có sẵn lộn xộn (trống, UV12, chữ thường, mã nguồn khác): mã kế tiếp theo số lớn nhất của dạng UV+số', async () => {
+    const tabs = cmsTabs({ ung_vien: [uv('UV12', 'A', 'a@example.com', ''), uv('uv00099', 'B', 'b@example.com', ''), uv('KH00500', 'C', 'c@example.com', ''), uv('UV00007', 'D', 'd@example.com', '')] });
+    tabs.ung_vien.push(['', 'Dòng không mã', '', '']);
+    const { app, google } = setup({ tabs });
+    await post(app).expect(201);
+    expect(row(google.state, 'don_ung_tuyen', 2).ma_uv).toBe('UV00013');
+  });
+
+  it('CMS tạo cùng mã đúng lúc BE ghi: BE đổi mã của chính mình ở mọi chỗ, dòng CMS giữ nguyên', async () => {
+    const { app, google } = setup({ tabs: cmsTabs() });
+    let once = true;
+    google.state.afterAppend = (tab) => {
+      if (tab === 'ung_vien' && once) {
+        once = false;
+        google.state.tabs.get('ung_vien')!.push(uv('UV00042', 'Người Do CMS Thêm', 'cms@example.com', '0900000000'));
+      }
+    };
+    await post(app).expect(201);
+    const s = google.state;
+    expect(row(s, 'ung_vien', 4)).toMatchObject({ ma_uv: 'UV00043', ho_ten: 'Nguyễn Văn A' });
+    expect(row(s, 'ung_vien', 5)).toMatchObject({ ma_uv: 'UV00042', ho_ten: 'Người Do CMS Thêm' });
+    expect(row(s, 'don_ung_tuyen', 2)).toMatchObject({ ma_don: 'D26001-UV00043', ma_uv: 'UV00043' });
+    expect(row(s, 'nhat_ky_giai_doan', 2).ma_don).toBe('D26001-UV00043');
+    expect(row(s, 'hang_doi_ai', 2).ma_doi_tuong).toBe('D26001-UV00043');
+    expect(row(s, 'nhat_ky', 2).ma_doi_tuong).toBe('D26001-UV00043');
+    expect(intake(s).ma_don_ats).toBe('D26001-UV00043');
+    expect(cvFiles(s)[0]!.name).toBe('UV00043_CVM_Website_20122026_Nguyen_Van_A.pdf');
+  });
+
+  it('CMS ghi cùng mã sau khi BE đã trả lời: lần kiểm sau 30 giây đổi mã của BE', async () => {
+    const { app, google, scheduled } = setup({ tabs: cmsTabs() });
+    await post(app).expect(201);
+    expect(row(google.state, 'ung_vien', 4).ma_uv).toBe('UV00042');
+    google.state.tabs.get('ung_vien')!.push(uv('UV00042', 'Người Do CMS Thêm', 'cms@example.com', ''));
+    scheduled[0]!();
+    await vi.waitFor(() => expect(row(google.state, 'ung_vien', 4).ma_uv).toBe('UV00043'));
+    expect(row(google.state, 'ung_vien', 5).ma_uv).toBe('UV00042');
+    expect(row(google.state, 'don_ung_tuyen', 2).ma_don).toBe('D26001-UV00043');
+  });
+
+  it('không có ai trùng mã: lần kiểm sau 30 giây không đổi gì', async () => {
+    const { app, google, scheduled } = setup({ tabs: cmsTabs() });
+    await post(app).expect(201);
+    const before = JSON.stringify([...google.state.tabs]);
+    scheduled[0]!();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(JSON.stringify([...google.state.tabs])).toBe(before);
+  });
+});
+
+describe('tin không vào CMS được (AC7, tiêu chí 13, 14)', () => {
+  const baseTab = [['ma_tin', 'ten_vi_tri', 'ngay_mo', 'han_nop'], ['6922', 'Tên Base', '2026-12-01', '2026-12-31']];
+
+  it('tin Base đang hiện: CV ở <năm>/Base-<mã>/, tên bắt đầu bằng mã đơn website, sổ ghi tin Base, không tạo ứng viên hay đơn', async () => {
+    const { app, google } = setup({ tabs: cmsTabs({ extra: { tin_base: baseTab } }), jobs: {} });
+    await post(app, { job_id: '6922' }).expect(201);
+    const s = google.state;
+    const cv = cvFiles(s)[0]!;
+    expect(folderPath(s, cv.id)).toEqual([FOLDER_ID, '2026', 'Base-6922']);
+    expect(cv.name).toBe('WEB261220100405ABCD_TB_Website_20122026_Nguyen_Van_A.pdf');
+    expect(intake(s)).toMatchObject({ trang_thai_xu_ly: 'chưa vào CMS: tin Base', ma_don_ats: '', ten_vi_tri: 'Tên Base' });
+    expect(s.tabs.get('ung_vien')).toHaveLength(3);
+    expect(s.tabs.get('don_ung_tuyen')).toHaveLength(1);
+    expect(s.tabs.get('nhat_ky')![1]![2]).toBe('NHAN_UNG_TUYEN');
+  });
+
+  it('mã không có ở CMS cũng không phải tin Base: thư mục Khac-<mã>', async () => {
+    const { app, google } = setup({ tabs: cmsTabs({ extra: { tin_base: baseTab } }), jobs: {} });
+    await post(app, { job_id: '7777' }).expect(201);
+    const cv = cvFiles(google.state)[0]!;
+    expect(folderPath(google.state, cv.id)).toEqual([FOLDER_ID, '2026', 'Khac-7777']);
+    expect(intake(google.state).trang_thai_xu_ly).toBe('chưa vào CMS: tin không có trên CMS');
+  });
+
+  it('tin Đóng trên CMS: CV ở thư mục của tin, tên theo mã đơn website, sổ ghi tin đã đóng, không tạo đơn', async () => {
+    const { app, google } = setup({ tabs: cmsTabs() });
+    await post(app, { job_id: '26009' }).expect(201);
+    const s = google.state;
+    const cv = cvFiles(s)[0]!;
+    expect(folderPath(s, cv.id)).toEqual([FOLDER_ID, '2026', '26009']);
+    expect(cv.name).toBe('WEB261220100405ABCD_TDD_Website_20122026_Nguyen_Van_A.pdf');
+    expect(intake(s).trang_thai_xu_ly).toBe('chưa vào CMS: tin đã đóng');
+    expect(s.tabs.get('don_ung_tuyen')).toHaveLength(1);
+  });
+});
+
+describe('ghi CMS hỏng (tiêu chí 15, rủi ro 3, 4)', () => {
+  it('ghi đơn hỏng cả 3 lần: ứng viên vẫn nhận thành công, sổ ghi lỗi ghi, CV giữ lại', async () => {
+    const { app, google } = setup({ tabs: cmsTabs() });
+    for (let i = 0; i < 3; i++) google.state.failNext.push({ match: /POST .*don_ung_tuyen.*:append$/, status: 500 });
+    const res = await post(app).expect(201);
+    expect(res.body.data.applicationId).toBe('WEB261220100405ABCD');
+    expect(intake(google.state)).toMatchObject({ trang_thai_xu_ly: 'chưa vào CMS: lỗi ghi', ma_don_ats: '' });
+    expect(cvFiles(google.state)[0]!.trashed).toBe(false);
+    expect(google.state.tabs.get('don_ung_tuyen')).toHaveLength(1);
+  });
+
+  it('Google ghi xong rồi mới báo lỗi: lần thử lại thấy dòng đã có, không thêm đơn thứ hai', async () => {
+    const { app, google } = setup({ tabs: cmsTabs() });
+    google.state.failAfterWrite.push(/POST .*don_ung_tuyen.*:append$/);
+    await post(app).expect(201);
+    expect(google.state.tabs.get('don_ung_tuyen')).toHaveLength(2);
+    expect(intake(google.state).trang_thai_xu_ly).toBe('đã vào CMS');
+  });
+
+  it('một lần lỗi rồi được: vẫn vào CMS', async () => {
+    const { app, google } = setup({ tabs: cmsTabs() });
+    google.state.failNext.push({ match: /POST .*hang_doi_ai.*:append$/, status: 503 });
+    await post(app).expect(201);
+    expect(google.state.tabs.get('hang_doi_ai')).toHaveLength(2);
+    expect(intake(google.state).trang_thai_xu_ly).toBe('đã vào CMS');
+  });
+
+  it('tab ung_vien thiếu cột sdt: không ghi gì vào CMS, sổ ghi lỗi ghi, vẫn 201', async () => {
+    const tabs = cmsTabs();
+    tabs.ung_vien = [['ma_uv', 'ho_ten', 'email']];
+    const { app, google } = setup({ tabs });
+    await post(app).expect(201);
+    expect(google.state.tabs.get('ung_vien')).toHaveLength(1);
+    expect(google.state.tabs.get('don_ung_tuyen')).toHaveLength(1);
+    expect(intake(google.state).trang_thai_xu_ly).toBe('chưa vào CMS: lỗi ghi');
+  });
+
+  it('tab đơn đổi thứ tự cột và có cột lạ: ghi đúng theo tên cột', async () => {
+    const tabs = cmsTabs();
+    tabs.don_ung_tuyen = [['cot_la', ...[...DON_HEADER].reverse()]];
+    const { app, google } = setup({ tabs });
+    await post(app).expect(201);
+    expect(row(google.state, 'don_ung_tuyen', 2)).toMatchObject({ cot_la: '', ma_don: 'D26001-UV00042', giai_doan: 'Application', nguon: 'Website' });
+  });
+
+  it('không có tab job: hồ sơ vẫn lưu, sổ ghi lỗi ghi', async () => {
+    const tabs: Record<string, unknown[][]> = cmsTabs();
+    delete tabs.job;
+    const { app, google } = setup({ tabs });
+    await post(app).expect(201);
+    expect(intake(google.state).trang_thai_xu_ly).toBe('chưa vào CMS: lỗi ghi');
+    expect(folderPath(google.state, cvFiles(google.state)[0]!.id)).toEqual([FOLDER_ID, '2026', '26001']);
+  });
+});
+
+describe('đầu vào lạ (rủi ro 5, 7, 10)', () => {
+  it('họ tên mở đầu bằng = (chèn công thức): ô ghi là chữ, tên file chỉ còn chữ số', async () => {
+    const { app, google } = setup({ tabs: cmsTabs() });
+    await post(app, { name: '=HYPERLINK("http://x","y")' }).expect(201);
+    const w = google.state.writes.find((x) => x.tab === 'ung_vien')!;
+    expect(w.values[1]).toBe(`'=HYPERLINK("http://x","y")`);
+    expect(cvFiles(google.state)[0]!.name).toBe('UV00042_CVM_Website_20122026_HYPERLINKhttpxy.pdf');
+  });
+
+  it('họ tên có emoji và chữ đ: tên file bỏ dấu, bỏ ký tự lạ', async () => {
+    const { app, google } = setup({ tabs: cmsTabs() });
+    await post(app, { name: 'Đặng Thị 😀 Bé' }).expect(201);
+    expect(cvFiles(google.state)[0]!.name).toBe('UV00042_CVM_Website_20122026_Dang_Thi_Be.pdf');
+    expect(row(google.state, 'ung_vien', 4).ho_ten).toBe('Đặng Thị 😀 Bé');
+  });
+
+  it('nộp 00:30 ngày 1/1 giờ VN (17:30 UTC ngày 31/12): thư mục năm và ngày trong tên theo giờ VN', async () => {
+    const { app, google } = setup({ tabs: cmsTabs(), submitNow: () => new Date('2026-12-31T17:30:00Z') });
+    await post(app).expect(201);
+    const cv = cvFiles(google.state)[0]!;
+    expect(folderPath(google.state, cv.id)).toEqual([FOLDER_ID, '2027', '26001']);
+    expect(cv.name).toBe('UV00042_CVM_Website_01012027_Nguyen_Van_A.pdf');
+  });
+
+  it('nộp 23:59:59 ngày 31/12 giờ VN: vẫn năm cũ', async () => {
+    const { app, google } = setup({ tabs: cmsTabs(), submitNow: () => new Date('2026-12-31T16:59:59Z') });
+    await post(app).expect(201);
+    const cv = cvFiles(google.state)[0]!;
+    expect(folderPath(google.state, cv.id)).toEqual([FOLDER_ID, '2026', '26001']);
+    expect(cv.name).toBe('UV00042_CVM_Website_31122026_Nguyen_Van_A.pdf');
+  });
+
+  it('thư mục năm do CMS tạo sẵn trên Drive: dùng lại, chỉ tạo thư mục tin còn thiếu, lượt sau không tạo thêm', async () => {
+    let n = 0;
+    const { app, google } = setup({ tabs: cmsTabs(), newId: () => `WEB2612201004050${++n}` });
+    const FOLDER = 'application/vnd.google-apps.folder';
+    google.state.files.push({ id: 'nam-2026-cua-cms', name: '2026', mimeType: FOLDER, parents: [FOLDER_ID], content: Buffer.alloc(0), trashed: false });
+    await post(app, { email: 'mot@example.com', phone: '0911000001' }).expect(201);
+    await post(app, { email: 'hai@example.com', phone: '0911000002' }).expect(201);
+    const folders = google.state.files.filter((f) => f.mimeType === FOLDER);
+    expect(folders.map((f) => [f.name, f.parents[0]])).toEqual([
+      ['2026', FOLDER_ID],
+      ['26001', 'nam-2026-cua-cms'],
+    ]);
+  });
+});

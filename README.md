@@ -1,17 +1,18 @@
 # sapp-talenthub-be
 
-BE của trang tuyển dụng SAPP (**FE1**, repo `sapp-careers`), dùng dữ liệu của **TalentHub** (**FE2**, repo
-`sapp-talenthub-demo`) trên Google Drive. BE làm hai việc:
+BE của trang tuyển dụng SAPP (**FE1**, repo `sapp-careers`), dùng dữ liệu của CMS **TalentHub** (**FE2**, repo
+`sapp-talenthub-test`) trên Google Drive. BE làm hai việc:
 
 1. **Hiển thị tin tuyển dụng** (`GET /api/jobs`, `GET /api/jobs/:id`): đọc tin từ tab `job` của TalentHub và tab tin
    Base (`tin_base`, do script Apps Script của HR sync từ Base E-Hiring), trả JSON cho FE1.
-2. **Nhận hồ sơ ứng tuyển** (`POST /api/applications`):
-   - **CV** → thư mục `03_CV_Apply` trên Google Drive (trong `SAPP TalentHub`).
-   - **Thông tin form** → một dòng trong tab `ung_tuyen_website` của file `ATS_Data`.
+2. **Nhận hồ sơ ứng tuyển** (`POST /api/applications`), ghi đúng chỗ và đúng quy ước CMS đọc, như hồ sơ TA tự thêm:
+   - **CV** → `03_CV_Apply/<năm>/<mã tin>/` trên Google Drive, tên theo quy ước của CMS.
+   - **Hồ sơ** → tab `ung_vien`, `don_ung_tuyen`, `nhat_ky_giai_doan`, `hang_doi_ai`, `nhat_ky` của `ATS_Data`.
+   - **Sổ nhận hồ sơ** → một dòng mỗi lần nộp ở tab `ung_tuyen_website`, kể cả khi hồ sơ không vào CMS được.
 
-BE chỉ đọc tab `job`, `tin_base` và file JD. Ghi duy nhất vào tab `ung_tuyen_website` (tự tạo nếu chưa có) và `nhat_ky`.
-BE không gọi Base và không giữ token Base.
-Việc chuyển hồ sơ từ tab này vào `ung_vien` / `don_ung_tuyen` sẽ làm sau, khi đã xem lại FE2.
+BE chỉ đọc tab `job`, `tin_base` và file JD; chỉ thêm dòng và chỉ sửa dòng của chính mình. BE không gọi Base, không giữ
+token Base, không gửi email cho ứng viên và không chấm CV (chỉ xếp việc vào `hang_doi_ai`).
+Spec: [kb/specs/2026-12-21-ghi-ho-so-theo-cau-truc-cms.md](kb/specs/2026-12-21-ghi-ho-so-theo-cau-truc-cms.md).
 
 ## Luồng
 
@@ -21,9 +22,13 @@ FE1 (form ứng tuyển)
   ▼
 sapp-talenthub-be
   1. Kiểm tra form + CV (đuôi pdf/doc/docx, kiểm cả nội dung đầu file, ≤ 10 MB)
-  2. Tải CV vào 03_CV_Apply           → tên "WEB…ABCD - <tên file gốc>"
-  3. Thêm một dòng vào ung_tuyen_website (nếu hỏng → CV vừa tải vào thùng rác, trả 502)
-  4. Ghi một dòng vào nhat_ky (không có tên, email, SĐT; hỏng cũng không làm hỏng lượt nộp)
+  2. Tin theo tab job của CMS: đang nhận (mọi trạng thái trừ Đóng), đã đóng, hay không có
+  3. Tin đang nhận: tìm ứng viên trùng (email; 9 số cuối SĐT; họ tên) và cấp mã UV kế tiếp
+  4. Tải CV vào 03_CV_Apply/<năm>/<mã tin>/  → "<mã UV>_<viết tắt vị trí>_Website_<ddMMyyyy>_<Ho_Ten>.<đuôi>"
+  5. Thêm một dòng vào ung_tuyen_website (nếu hỏng → CV vừa tải vào thùng rác, trả 502)
+  6. Tin đang nhận: ghi ung_vien (người mới), don_ung_tuyen, nhat_ky_giai_doan, hang_doi_ai, nhat_ky
+     (hỏng sau vài lần thử → vẫn 201, sổ ghi "chưa vào CMS: lỗi ghi")
+  7. Cập nhật sổ (trạng thái, mã đơn); kiểm trùng mã UV ngay và sau 30 giây
   ▼
 201 { ok: true, data: { applicationId: "WEB261220100405ABCD" } }
 ```
@@ -81,7 +86,7 @@ Hợp đồng đầy đủ (từng trường, kiểu, ví dụ): [kb/decisions/2
 
 | Nguồn | Điều kiện |
 |---|---|
-| TalentHub (tab `job`) | `trang_thai` = `Mở`, `che_do_hien_thi` = `Công khai`, hôm nay (giờ VN) không sau `han_dang_web`; có `ma_job`, `ten_vi_tri`, `ngay_mo`, `han_dang_web` đọc được. JD: Google Docs ở `link_jd` (không phải Docs thì JD rỗng). Thu nhập: nguyên ô `khung_luong` |
+| TalentHub (tab `job`) | `trang_thai` = `Mở`, `che_do_hien_thi` = `Công khai`, hôm nay (giờ VN) không sau `han_dang_web`; có `ma_job`, `ten_vi_tri`, `ngay_mo`, `han_dang_web` đọc được. JD: file ở `link_jd`: Google Docs xuất thẳng; Word, PDF chuyển qua một bản Google Docs tạm (xoá ngay sau khi xuất); loại khác thì JD rỗng. Thu nhập: nguyên ô `khung_luong` |
 | Base (tab `tin_base`) | Hôm nay nằm trong `ngay_mo` … `han_nop`. Cấu trúc tab: [kb/decisions/2026-12-21-sync-base-o-talenthub.md](kb/decisions/2026-12-21-sync-base-o-talenthub.md). Tab chưa có hay sai cấu trúc: bỏ nguồn Base, tin TalentHub vẫn hiện |
 
 Cùng một mã ở cả hai nguồn: dùng tin TalentHub. Mã tin chỉ gồm `A-Za-z0-9_-`.
@@ -111,14 +116,24 @@ trước khi tải CV. Mặc định tắt: nhận mọi mã, tên lấy từ fo
 | `nguon` | `Website` |
 | `utm_source` … `utm_term`, `referral_id` | từ form |
 | `dong_y_du_lieu` | `TRUE` / `FALSE` |
-| `trang_thai_xu_ly` | `Mới`, để TA hoặc luồng sau này cập nhật |
-| `ma_don_ats` | trống; điền `ma_don` khi đã chuyển vào `don_ung_tuyen` |
+| `trang_thai_xu_ly` | `đã vào CMS`, `đã vào CMS: gộp hồ sơ`, `trùng đơn`, `chưa vào CMS: tin Base`, `chưa vào CMS: tin không có trên CMS`, `chưa vào CMS: tin đã đóng`, `chưa vào CMS: lỗi ghi` |
+| `ma_don_ats` | `ma_don` của đơn trong `don_ung_tuyen` (đơn đang có khi trùng đơn); trống khi không vào CMS |
 
 - Lần ghi đầu tiên: BE tạo tab nếu chưa có, ghi dòng tiêu đề và đóng băng dòng 1.
 - BE ghi **theo tên cột** ở dòng 1, nên TA có thể thêm cột hoặc đổi thứ tự cột. Tab thiếu cột nào của BE thì BE
   dừng và báo lỗi, không tự sửa tiêu đề. Tiêu đề chỉ được đọc một lần khi BE khởi động: đổi cột thì khởi động lại BE.
 - Ô được ghi dạng `RAW`, nên SĐT giữ số 0 ở đầu. Chuỗi mở đầu bằng `= + - @` được thêm `'` phía trước, giống
   `lamSachO_` của TalentHub.
+
+## Ghi vào CMS
+
+| Việc | Quy tắc |
+|---|---|
+| Tin | Có trong tab `job` và không `Đóng` thì vào CMS. Không có: CV ở `<năm>/Base-<mã>/` (tin Base đang hiện) hoặc `<năm>/Khac-<mã>/`, tên bắt đầu bằng mã đơn website. `Đóng`: CV ở thư mục của tin |
+| Trùng | Email (bỏ khoảng trắng, chữ thường) hoặc 9 số cuối SĐT trùng: gộp vào ứng viên cũ, không sửa dòng của họ. Đã có đơn ở tin này: không thêm đơn. Chỉ trùng họ tên (bỏ dấu): ứng viên mới, `trang_thai_kiem_tra` = `Cần TA kiểm tra trùng`. Black list: vẫn nhận |
+| Mã | `UV` + 5 chữ số kế tiếp số lớn nhất trong `ung_vien` (chung dãy với CMS); đơn `D<mã tin>-<mã UV>`. Các lượt nộp qua BE ghi lần lượt. Trùng mã với dòng CMS tạo cùng lúc: BE đổi mã của chính mình ở mọi chỗ đã ghi và đổi tên file CV, kiểm ngay và sau 30 giây |
+| Giá trị | Đơn ở bước `Application`, nguồn `Website`, kho `CV Apply`, việc AI `CHAM_CV_V31` trạng thái `Chờ`, người làm `web:sapp-careers`. Ghi kiểu `USER_ENTERED`: ngày giờ thành ô ngày (giờ VN, theo múi giờ của bảng tính), chữ ép thành chữ |
+| Lỗi | Mỗi bước thử lại; trước khi thử lại đọc lại tab, dòng mang mã của BE đã có thì không thêm lần nữa. Đọc tab `job` quá 3 giây hay đọc `ung_vien` quá 10 giây: vẫn lưu CV và sổ, ghi "lỗi ghi" |
 
 ## Chuẩn bị Google (một lần, IT làm)
 
@@ -129,7 +144,8 @@ service account. Lý do: service account không có dung lượng Drive, nên kh
    **Desktop app**, lấy `client_id` và `client_secret`. Nếu màn hình đồng ý OAuth đang ở chế độ *External* +
    *Testing*, refresh token hết hạn sau 7 ngày, nên chọn *Internal* (chỉ tài khoản `sapp.edu.vn`).
 2. **Quyền**: tài khoản hệ thống (ví dụ `tuyendung@`, chủ sở hữu thư mục TalentHub) cần quyền **Chỉnh sửa**
-   `ATS_Data` và thư mục `03_CV_Apply`, và quyền **Xem** các file JD (Google Docs trong `02_Job`) mà `link_jd` trỏ tới.
+   `ATS_Data` và thư mục `03_CV_Apply` (BE tạo thư mục năm, thư mục tin bên trong), và quyền **Xem** các file JD trong
+   `02_Job` mà `link_jd` trỏ tới. JD Word, PDF được chép tạm thành Google Docs trong Drive của chính tài khoản này rồi xoá.
 3. **Refresh token**: chạy trên máy IT, đăng nhập bằng tài khoản hệ thống:
    ```bash
    GOOGLE_OAUTH_CLIENT_ID=... GOOGLE_OAUTH_CLIENT_SECRET=... pnpm get-refresh-token
@@ -257,7 +273,7 @@ src/
   config.ts                  env (zod)
   errors.ts, logger.ts       mã lỗi; log JSON không có dữ liệu cá nhân
   google/client.ts           OAuth refresh token, gọi Google API, thử lại khi gặp 401
-  google/drive.ts            tải CV, đưa vào thùng rác, xuất Google Docs sang HTML
+  google/drive.ts            tải CV, thư mục con, đổi tên, thùng rác; JD Docs/Word/PDF sang HTML
   google/sheets.ts           đọc/ghi tab
   jobs/
     router.ts                GET /api/jobs, GET /api/jobs/:id
@@ -271,8 +287,11 @@ src/
     router.ts                POST /api/applications (multer, CV trong bộ nhớ)
     form.ts                  kiểm tra trường form
     cv.ts                    kiểm tra CV (đuôi + nội dung đầu file)
-    intake-sheet.ts          tab ung_tuyen_website: cột, tạo tab, ghi theo tên cột
-    service.ts               luồng nộp: Drive → Sheet → nhat_ky
+    intake-sheet.ts          tab ung_tuyen_website (sổ nhận hồ sơ): cột, tạo tab, ghi và sửa theo tên cột
+    cms-rules.ts             luật chép từ CMS: chuẩn hoá trùng, mã UV, viết tắt vị trí, tên file CV
+    cms-table.ts             đọc, ghi tab CMS theo tên cột (USER_ENTERED: ngày là ô ngày, chữ là chữ)
+    cms-intake.ts            hồ sơ vào CMS: phân loại tin, trùng, ghi các tab, tự sửa trùng mã UV
+    service.ts               luồng nộp: tin → trùng → Drive → sổ → CMS
 scripts/get-refresh-token.ts lấy refresh token cho tài khoản hệ thống
 test/                        vitest + Google giả trong bộ nhớ (test/fake-google.ts)
 deploy/                      Dockerfile, compose.yaml, vm.sh (deploy tay trên Ubuntu)

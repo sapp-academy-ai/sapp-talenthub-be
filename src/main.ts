@@ -38,6 +38,7 @@ const service = applicationService({
   intakeSheetName: config.ATS_INTAKE_SHEET_NAME,
   logSheetName: config.ATS_LOG_SHEET_NAME,
   cvFolderId: config.CV_APPLY_FOLDER_ID,
+  jobSheet: config.JOBS_TALENTHUB_SHEET_NAME || 'job',
   jobs,
   rejectUnknownJob: config.APPLICATIONS_REJECT_UNKNOWN_JOB,
 });

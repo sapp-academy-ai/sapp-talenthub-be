@@ -4,7 +4,8 @@ import type { Cell, Sheets } from '../google/sheets.js';
 /**
  * Cột của tab nhận hồ sơ từ website (mặc định `ung_tuyen_website`) trong ATS_Data.
  * Đặt tên theo kiểu của TalentHub (snake_case tiếng Việt không dấu). Không có cột giới tính, tuổi, hôn nhân, quê quán.
- * `trang_thai_xu_ly` và `ma_don_ats` để TA (hoặc luồng sau này) đánh dấu khi đã chuyển vào ung_vien / don_ung_tuyen.
+ * Sổ nhận hồ sơ: mỗi lần nộp một dòng. `trang_thai_xu_ly` cho biết hồ sơ đã vào CMS chưa (STATUS của cms-intake.ts),
+ * `ma_don_ats` là mã đơn trong don_ung_tuyen.
  */
 export const INTAKE_COLUMNS = [
   'ma_don_web',
@@ -39,7 +40,10 @@ export function cleanCell(value: Cell): Cell {
 }
 
 export interface IntakeSheet {
-  append(row: IntakeRow): Promise<void>;
+  /** Thêm một dòng, trả về số dòng (đếm từ 1; 0 khi Google không nói). */
+  append(row: IntakeRow): Promise<number>;
+  /** Sửa vài ô của một dòng đã ghi (trạng thái xử lý, mã đơn CMS). */
+  update(row: number, fields: Partial<IntakeRow>): Promise<void>;
 }
 
 /**
@@ -68,18 +72,31 @@ export function intakeSheet(sheets: Sheets, spreadsheetId: string, title: string
     return trimmed;
   }
 
+  function columns(): Promise<string[]> {
+    // Chuẩn bị một lần cho cả tiến trình; lỗi thì lần sau thử lại.
+    header ??= prepare().catch((err: unknown) => {
+      header = undefined;
+      throw err;
+    });
+    return header;
+  }
+
   return {
     async append(row) {
-      // Chuẩn bị một lần cho cả tiến trình; lỗi thì lần sau thử lại.
-      header ??= prepare().catch((err: unknown) => {
-        header = undefined;
-        throw err;
-      });
-      const columns = await header;
-      const values = columns.map((c) => (c in row ? cleanCell(row[c as IntakeColumn]) : ''));
+      const cols = await columns();
+      const values = cols.map((c) => (c in row ? cleanCell(row[c as IntakeColumn]) : ''));
       // Bỏ ô trống ở cuối để không đè lên các cột TA tự thêm bên phải (append chỉ ghi tới ô cuối có giá trị).
       while (values.length && values[values.length - 1] === '') values.pop();
-      await sheets.appendRow(spreadsheetId, title, values);
+      return sheets.appendRow(spreadsheetId, title, values);
+    },
+
+    async update(row, fields) {
+      if (row <= 0) return;
+      const cols = await columns();
+      const cells = Object.entries(fields)
+        .map(([c, v]) => ({ title, row, col: cols.indexOf(c), value: cleanCell(v as Cell) }))
+        .filter((w) => w.col >= 0);
+      await sheets.writeCells(spreadsheetId, cells);
     },
   };
 }

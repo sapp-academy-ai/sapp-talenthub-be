@@ -2,7 +2,10 @@ import request from 'supertest';
 import { describe, expect, it } from 'vitest';
 import { INTAKE_COLUMNS } from '../src/applications/intake-sheet.js';
 import type { Logger } from '../src/logger.js';
-import { FOLDER_ID, PDF, setup, VALID_FIELDS } from './helpers.js';
+import { cvFiles, FOLDER_ID, folderPath, PDF, setup, VALID_FIELDS } from './helpers.js';
+
+/** Tab job của CMS không có tin 5353 (tin của trang cũ): hồ sơ không vào CMS, chỉ vào sổ. */
+const JOB_TAB_WITHOUT_5353 = [['ma_job', 'ten_vi_tri', 'trang_thai'], ['26001', 'Tin khác', 'Mở']];
 
 function post(app: ReturnType<typeof setup>['app'], fields: Record<string, string> = VALID_FIELDS, file?: { content: Buffer; name: string } | null) {
   let req = request(app).post('/api/applications');
@@ -15,17 +18,17 @@ function post(app: ReturnType<typeof setup>['app'], fields: Record<string, strin
 }
 
 describe('POST /api/applications', () => {
-  it('lưu CV vào 03_CV_Apply và thêm một dòng vào tab mới, tự tạo tab + tiêu đề', async () => {
-    const { app, google } = setup();
+  it('lưu CV vào 03_CV_Apply/<năm>/Khac-<mã tin>/ và thêm một dòng vào tab mới, tự tạo tab + tiêu đề', async () => {
+    const { app, google } = setup({ tabs: { job: JOB_TAB_WITHOUT_5353, nhat_ky: [['x']] } });
     const res = await post(app);
 
     expect(res.status).toBe(201);
     expect(res.body).toEqual({ ok: true, data: { applicationId: 'WEB261220100405ABCD' } });
 
-    expect(google.state.files).toHaveLength(1);
-    const file = google.state.files[0]!;
-    expect(file.parents).toEqual([FOLDER_ID]);
-    expect(file.name).toBe('WEB261220100405ABCD - CV Nguyễn Văn A.pdf');
+    expect(cvFiles(google.state)).toHaveLength(1);
+    const file = cvFiles(google.state)[0]!;
+    expect(folderPath(google.state, file.id)).toEqual([FOLDER_ID, '2026', 'Khac-5353']);
+    expect(file.name).toBe('WEB261220100405ABCD_BBCS_Website_20122026_Nguyen_Van_A.pdf');
     expect(file.mimeType).toBe('application/pdf');
     expect(file.content.equals(PDF)).toBe(true);
 
@@ -41,12 +44,12 @@ describe('POST /api/applications', () => {
       sdt: '0901234567',
       job_id_web: '5353',
       ten_vi_tri: 'B2B Business Consultant Specialist',
-      link_cv: 'https://drive.google.com/file/d/file-1/view',
+      link_cv: `https://drive.google.com/file/d/${file.id}/view`,
       ten_file_cv: 'CV Nguyễn Văn A.pdf',
       nguon: 'Website',
       utm_source: 'facebook',
       dong_y_du_lieu: 'true',
-      trang_thai_xu_ly: 'Mới',
+      trang_thai_xu_ly: 'chưa vào CMS: tin không có trên CMS',
       ma_don_ats: '',
     });
   });
@@ -99,7 +102,7 @@ describe('POST /api/applications', () => {
     const res = await post(app);
     expect(res.status).toBe(502);
     expect(res.body.error.code).toBe('UPSTREAM_FAILED');
-    expect(google.state.files[0]!.trashed).toBe(true);
+    expect(cvFiles(google.state)[0]!.trashed).toBe(true);
     expect(google.state.tabs.get('ung_tuyen_website')).toHaveLength(1);
   });
 
@@ -108,7 +111,7 @@ describe('POST /api/applications', () => {
     google.state.failNext.push({ match: /POST .*:append$/, status: 500 });
     const res = await post(app);
     expect(res.status).toBe(502);
-    expect(google.state.files[0]!.trashed).toBe(true);
+    expect(cvFiles(google.state)[0]!.trashed).toBe(true);
 
     await post(app).expect(201);
     expect(google.state.tabs.get('ung_tuyen_website')).toHaveLength(2);
@@ -176,7 +179,7 @@ describe('POST /api/applications', () => {
     const { app, google } = setup();
     await post(app, VALID_FIELDS, { content: Buffer.from([0x50, 0x4b, 0x03, 0x04, 1, 2, 3]), name: 'cv.docx' }).expect(201);
     await post(app, VALID_FIELDS, { content: Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0]), name: 'cv.DOC' }).expect(201);
-    expect(google.state.files.map((f) => f.mimeType)).toEqual([
+    expect(cvFiles(google.state).map((f) => f.mimeType)).toEqual([
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       'application/msword',
     ]);

@@ -6,7 +6,7 @@ import { jobCatalog, type JobCatalog } from '../src/jobs/catalog.js';
 import { drive } from '../src/google/drive.js';
 import { sheets } from '../src/google/sheets.js';
 import { silentLogger, type Logger } from '../src/logger.js';
-import { fakeGoogle } from './fake-google.js';
+import { fakeGoogle, type FakeGoogleState } from './fake-google.js';
 
 export const SPREADSHEET_ID = 'ss-test';
 export const FOLDER_ID = 'folder-03-cv-apply';
@@ -40,6 +40,27 @@ export interface JobsOptions {
 
 export const JOBS_NOW = new Date('2026-12-21T03:00:00Z'); // 10:00 giờ VN
 
+const FOLDER_MIME = 'application/vnd.google-apps.folder';
+/** File CV (bỏ thư mục năm, thư mục tin) theo thứ tự tải lên. */
+export function cvFiles(state: FakeGoogleState) {
+  return state.files.filter((f) => f.mimeType !== FOLDER_MIME && !f.id.startsWith('copy-'));
+}
+/** Đường dẫn thư mục của một file: tên các thư mục cha từ 03_CV_Apply xuống. */
+export function folderPath(state: FakeGoogleState, fileId: string): string[] {
+  const path: string[] = [];
+  let parent = state.files.find((f) => f.id === fileId)?.parents[0];
+  while (parent) {
+    const p = state.files.find((f) => f.id === parent);
+    if (!p) {
+      path.unshift(parent);
+      break;
+    }
+    path.unshift(p.name);
+    parent = p.parents[0];
+  }
+  return path;
+}
+
 export function setup(
   opts: {
     tabs?: Record<string, unknown[][]>;
@@ -49,8 +70,12 @@ export function setup(
     logger?: Logger;
     /** Bật danh sách tin (GET /api/jobs) và đối chiếu khi nộp hồ sơ. */
     jobs?: JobsOptions;
+    /** Đồng hồ của lượt nộp (mặc định 2026-12-20 10:04:05 giờ VN). */
+    submitNow?: () => Date;
+    newId?: () => string;
   } = {},
 ) {
+  const scheduled: (() => void)[] = [];
   const g = fakeGoogle(opts.tabs ?? { nhat_ky: [['thoi_diem', 'nguoi_hoac_agent', 'hanh_dong', 'doi_tuong', 'ma_doi_tuong', 'chi_tiet']] }, opts.docs);
   const client = googleClient({ clientId: 'cid', clientSecret: 'secret', refreshToken: 'rt', fetch: g.fetch });
   const sheetsApi = sheets(client);
@@ -80,8 +105,10 @@ export function setup(
     jobs,
     rejectUnknownJob: opts.jobs?.rejectUnknownJob ?? false,
     jobLookupTimeoutMs: opts.jobs?.jobLookupTimeoutMs,
-    now: () => new Date('2026-12-20T03:04:05Z'), // 10:04:05 giờ VN
-    newId: () => 'WEB261220100405ABCD',
+    now: opts.submitNow ?? (() => new Date('2026-12-20T03:04:05Z')), // 10:04:05 giờ VN
+    newId: opts.newId ?? (() => 'WEB261220100405ABCD'),
+    retryDelayMs: 0,
+    schedule: (fn) => void scheduled.push(fn),
   });
   const app = createApp({
     service,
@@ -92,5 +119,5 @@ export function setup(
     logger: opts.logger ?? silentLogger,
     jobs,
   });
-  return { app, google: g, jobs };
+  return { app, google: g, jobs, scheduled };
 }
