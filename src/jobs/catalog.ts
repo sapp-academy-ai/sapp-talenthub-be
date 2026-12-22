@@ -157,11 +157,14 @@ export function jobCatalog(deps: JobCatalogDeps): JobCatalog {
     return snapshot;
   }
 
-  /** Tin còn hiện ở thời điểm hỏi (bản đệm có thể được đọc từ hôm qua: tin hết hạn lúc 0h phải biến ngay). */
+  /**
+   * Tin đang hiện ở thời điểm hỏi: đã tới ngày mở và chưa quá hạn (giờ VN). Bản đệm có thể được đọc từ hôm qua:
+   * tin hết hạn lúc 0h phải biến ngay, tin tới ngày mở lúc 0h hiện ngay.
+   */
   async function visible(): Promise<{ snap: Snapshot; jobs: Job[] }> {
     const snap = await current();
     const today = vnToday(now());
-    return { snap, jobs: snap.jobs.filter((j) => j.deadline >= today) };
+    return { snap, jobs: snap.jobs.filter((j) => j.openDate <= today && j.deadline >= today) };
   }
 
   async function exportJd(fileId: string): Promise<string> {

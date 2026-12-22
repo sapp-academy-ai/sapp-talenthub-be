@@ -50,7 +50,18 @@ export function salaryOf(r: Record<string, unknown>): JobSalary {
   return { text: `${range}${unit}`, min, max, currency };
 }
 
-/** Tin Base đang hiện: dòng đủ mã hợp lệ, tên, ngày đọc được, và hôm nay (giờ VN) nằm trong ngay_mo … han_nop. */
+/** Giá trị cột trang_thai (so sau khi bỏ khoảng trắng thừa, không phân biệt hoa thường) nghĩa là tin đang tuyển. */
+const BASE_OPEN_STATUS = new Set(['mở', 'đang tuyển', 'open', 'active']);
+
+function isOpenStatus(raw: unknown): boolean {
+  return BASE_OPEN_STATUS.has(String(raw ?? '').normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase());
+}
+
+/**
+ * Tin Base đang hiện: dòng đủ mã hợp lệ, tên, ngày đọc được, hôm nay (giờ VN) không sau han_nop (kiểm ngày mở ở
+ * catalog lúc trả, để bản đệm đọc từ hôm trước vẫn đúng). Tab có cột trang_thai (tuỳ chọn): chỉ dòng "đang tuyển"
+ * mới hiện, ô trống hay giá trị khác thì ẩn; tab không có cột này: mọi dòng hợp lệ hiện như trước.
+ */
 export function baseJobs(values: unknown[][], today: string, tab = 'tin_base'): Job[] {
   const jobs: Job[] = [];
   for (const r of records(values, BASE_REQUIRED, tab)) {
@@ -59,7 +70,8 @@ export function baseJobs(values: unknown[][], today: string, tab = 'tin_base'): 
     const openDate = parseDate(r.ngay_mo);
     const deadline = parseDate(r.han_nop);
     if (!JOB_ID.test(id) || !title || !openDate || !deadline) continue;
-    if (today < openDate || today > deadline) continue;
+    if (today > deadline) continue;
+    if ('trang_thai' in r && !isOpenStatus(r.trang_thai)) continue;
     const html = String(r.jd_html ?? '').trim();
     jobs.push({
       id,

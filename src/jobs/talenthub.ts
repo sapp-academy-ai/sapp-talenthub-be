@@ -27,7 +27,7 @@ function description(link: unknown): JobDescriptionRef {
 
 /**
  * Tin TalentHub đang hiện trên web: trang_thai "Mở", che_do_hien_thi "Công khai", hôm nay (giờ VN) không sau
- * han_dang_web; thiếu mã hợp lệ, tên, ngày mở hay hạn đọc được thì không hiện. Không trả trường nội bộ nào
+ * han_dang_web (và không trước ngay_mo: catalog kiểm lúc trả); thiếu mã hợp lệ, tên, ngày mở hay hạn đọc được thì không hiện. Không trả trường nội bộ nào
  * (TA, HM, số lượng, SLA, order…): các cột đó không được đọc ra khỏi hàm này.
  */
 export function talentHubJobs(values: unknown[][], today: string, tab = 'job'): Job[] {
