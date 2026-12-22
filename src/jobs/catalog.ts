@@ -16,8 +16,12 @@ export interface JobCatalogDeps {
   talentHubSheet: string | null;
   /** Tab tin Base do script HR ghi; null = tắt nguồn Base. */
   baseSheet: string | null;
-  /** Khoảng làm mới bộ nhớ đệm (danh sách và JD). */
+  /** Bản tin dưới tuổi này dùng thẳng; quá tuổi thì trả ngay bản cũ và đọc lại ở nền. Cũng là chu kỳ làm mới JD. */
   ttlMs: number;
+  /** Bản tin từ tuổi này trở lên thì lượt hỏi kế tiếp chờ đọc lại (tối đa waitMs). Mặc định gấp đôi ttlMs. */
+  maxAgeMs?: number;
+  /** Hạn chờ đọc lại khi bản quá tuổi tối đa; hết hạn vẫn trả bản tốt gần nhất. Mặc định 5000. */
+  waitMs?: number;
   logger: Logger;
   now?: () => Date;
 }
@@ -81,6 +85,8 @@ const JD_CACHE_MAX = 500;
 
 export function jobCatalog(deps: JobCatalogDeps): JobCatalog {
   const now = deps.now ?? (() => new Date());
+  const maxAgeMs = deps.maxAgeMs ?? deps.ttlMs * 2;
+  const waitMs = deps.waitMs ?? 5000;
   let snapshot: Snapshot | undefined;
   let loading: Promise<Snapshot> | undefined;
   const jdCache = new Map<string, { html: string; at: number }>();
@@ -148,12 +154,28 @@ export function jobCatalog(deps: JobCatalogDeps): JobCatalog {
   }
 
   /**
-   * Bản tin hiện hành. Chưa có bản nào: chờ đọc (lỗi thì 502). Đã có nhưng quá hạn: trả ngay bản cũ và làm mới ở nền,
-   * để Google chậm không làm treo trang hay lượt nộp hồ sơ.
+   * Bản tin hiện hành. Chưa có bản nào: chờ đọc (lỗi thì 502). Tuổi dưới ttlMs: dùng thẳng. Từ ttlMs tới dưới maxAgeMs:
+   * trả ngay bản cũ và đọc lại ở nền. Từ maxAgeMs: chờ lượt đọc lại tối đa waitMs rồi trả bản mới (hoặc bản tốt gần nhất
+   * nếu Google chậm hay lỗi). Có bản tốt thì không bao giờ lỗi, để Google chậm không làm treo trang hay lượt nộp hồ sơ.
    */
   async function current(): Promise<Snapshot> {
     if (!snapshot) return refresh();
-    if (now().getTime() - snapshot.loadedAt >= deps.ttlMs) refresh().catch(() => undefined);
+    const age = now().getTime() - snapshot.loadedAt;
+    if (age < deps.ttlMs) return snapshot;
+    const reading = refresh();
+    reading.catch(() => undefined);
+    if (age < maxAgeMs) return snapshot;
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, waitMs);
+    });
+    try {
+      await Promise.race([reading, timeout]);
+    } catch {
+      // Đọc lại lỗi: refresh() đã ghi log; trả bản tốt gần nhất.
+    } finally {
+      clearTimeout(timer);
+    }
     return snapshot;
   }
 
