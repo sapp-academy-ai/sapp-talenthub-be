@@ -63,7 +63,7 @@ const schema = z
     JOBS_CACHE_SECONDS: z.coerce.number().int().min(10).max(3600).default(60),
     /**
      * Tuổi tối đa (giây) của bản tin được trả mà không chờ: quá tuổi này, lượt hỏi kế tiếp chờ đọc lại (tối đa
-     * JOBS_REFRESH_WAIT_SECONDS). Không đặt: 120. Khoảng đệm JOBS_CACHE_SECONDS lớn hơn mức này bị kẹp xuống bằng nó (có cảnh báo).
+     * JOBS_REFRESH_WAIT_SECONDS). Không đặt: 120. Khoảng đệm JOBS_CACHE_SECONDS lớn hơn mức này bị kẹp xuống một nửa mức này (có cảnh báo).
      */
     JOBS_CACHE_MAX_AGE_SECONDS: z.preprocess(emptyToUndefined, z.coerce.number().int().min(10).max(7200).optional()),
     /** Hạn chờ đọc lại (giây) khi bản tin quá tuổi tối đa; hết hạn vẫn trả bản tốt gần nhất. */
@@ -107,7 +107,7 @@ export type AppConfig = Omit<z.output<typeof schema>, 'CV_ALLOWED_EXTENSIONS'> &
 
 /**
  * Đọc cấu hình từ biến môi trường; sai thì ném một lỗi liệt kê mọi chỗ sai (không in giá trị).
- * Khoảng đệm JOBS_CACHE_SECONDS lớn hơn tuổi tối đa (vd. .env cũ đặt 300) không làm BE hỏng: kẹp xuống bằng tuổi tối đa
+ * Khoảng đệm JOBS_CACHE_SECONDS lớn hơn tuổi tối đa (vd. .env cũ đặt 300) không làm BE hỏng: kẹp xuống một nửa tuổi tối đa
  * và báo qua `onWarning`.
  */
 export function loadConfig(env: Record<string, string | undefined> = process.env, onWarning: (message: string) => void = () => undefined): AppConfig {
@@ -118,10 +118,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   }
   const config = parsed.data as AppConfig;
   if (config.JOBS_CACHE_SECONDS > config.JOBS_CACHE_MAX_AGE_SECONDS) {
+    const clamped = Math.max(1, Math.floor(config.JOBS_CACHE_MAX_AGE_SECONDS / 2));
     onWarning(
-      `JOBS_CACHE_SECONDS=${config.JOBS_CACHE_SECONDS} lớn hơn JOBS_CACHE_MAX_AGE_SECONDS=${config.JOBS_CACHE_MAX_AGE_SECONDS}: dùng ${config.JOBS_CACHE_MAX_AGE_SECONDS} giây làm khoảng đệm.`,
+      `JOBS_CACHE_SECONDS=${config.JOBS_CACHE_SECONDS} lớn hơn JOBS_CACHE_MAX_AGE_SECONDS=${config.JOBS_CACHE_MAX_AGE_SECONDS}: dùng ${clamped} giây làm khoảng đệm (một nửa tuổi tối đa, để vẫn còn đoạn trả bản cũ trong lúc đọc lại ở nền).`,
     );
-    config.JOBS_CACHE_SECONDS = config.JOBS_CACHE_MAX_AGE_SECONDS;
+    config.JOBS_CACHE_SECONDS = clamped;
   }
   return config;
 }

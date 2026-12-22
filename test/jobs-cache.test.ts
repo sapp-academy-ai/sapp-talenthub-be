@@ -116,23 +116,26 @@ describe('cấu hình', () => {
     expect([c.JOBS_REFRESH_SECRET, c.JOBS_FE_REVALIDATE_URL, c.JOBS_FE_REVALIDATE_SECRET]).toEqual(['', '', '']);
   });
 
-  it('D1: .env cũ đặt JOBS_CACHE_SECONDS=300: vẫn nạp được, tuổi tối đa vẫn 120, khoảng đệm bị kẹp xuống 120 và có đúng một cảnh báo nêu cả hai giá trị', () => {
+  it('D1/N3: .env cũ đặt JOBS_CACHE_SECONDS=300: vẫn nạp được, tuổi tối đa vẫn 120, khoảng đệm bị kẹp xuống một nửa (60, còn đoạn trả bản cũ lúc đọc nền) và có đúng một cảnh báo nêu cả hai giá trị và giá trị mới', () => {
     const warnings: string[] = [];
     const c = loadConfig({ ...base, JOBS_CACHE_SECONDS: '300' }, (m) => warnings.push(m));
-    expect([c.JOBS_CACHE_SECONDS, c.JOBS_CACHE_MAX_AGE_SECONDS]).toEqual([120, 120]);
+    expect([c.JOBS_CACHE_SECONDS, c.JOBS_CACHE_MAX_AGE_SECONDS]).toEqual([60, 120]);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain('JOBS_CACHE_SECONDS=300');
     expect(warnings[0]).toContain('JOBS_CACHE_MAX_AGE_SECONDS=120');
+    expect(warnings[0]).toContain('dùng 60 giây');
   });
 
-  it('D1: tuổi tối đa đặt rõ nhỏ hơn khoảng đệm: không từ chối, kẹp khoảng đệm xuống bằng nó và cảnh báo; không lệch thì không cảnh báo', () => {
+  it('D1/N3: tuổi tối đa đặt rõ nhỏ hơn khoảng đệm: không từ chối, kẹp khoảng đệm xuống một nửa tuổi tối đa và cảnh báo; bằng nhau cũng không cảnh báo; không lệch thì không cảnh báo', () => {
     const warnings: string[] = [];
     const c = loadConfig({ ...base, JOBS_CACHE_SECONDS: '60', JOBS_CACHE_MAX_AGE_SECONDS: '30' }, (m) => warnings.push(m));
-    expect([c.JOBS_CACHE_SECONDS, c.JOBS_CACHE_MAX_AGE_SECONDS]).toEqual([30, 30]);
+    expect([c.JOBS_CACHE_SECONDS, c.JOBS_CACHE_MAX_AGE_SECONDS]).toEqual([15, 30]);
     expect(warnings).toHaveLength(1);
     const quiet: string[] = [];
     const ok = loadConfig({ ...base, JOBS_CACHE_SECONDS: '60', JOBS_CACHE_MAX_AGE_SECONDS: '180' }, (m) => quiet.push(m));
     expect([ok.JOBS_CACHE_SECONDS, ok.JOBS_CACHE_MAX_AGE_SECONDS, quiet.length]).toEqual([60, 180, 0]);
+    const equal = loadConfig({ ...base, JOBS_CACHE_SECONDS: '60', JOBS_CACHE_MAX_AGE_SECONDS: '60' }, (m) => quiet.push(m));
+    expect([equal.JOBS_CACHE_SECONDS, equal.JOBS_CACHE_MAX_AGE_SECONDS, quiet.length]).toEqual([60, 60, 0]);
   });
 
   it('D1: với .env cũ (JOBS_CACHE_SECONDS=300), tin đóng vẫn biến khi bản tuổi 121 giây, không cần lệnh làm mới', async () => {
@@ -145,6 +148,21 @@ describe('cấu hình', () => {
     expect(await ids(a)).toEqual(['26001']);
     google.state.tabs.get('job')![1]![2] = 'Đóng';
     now = at(121);
+    expect(await ids(a)).toEqual([]);
+  });
+
+  it('N3: với .env cũ (JOBS_CACHE_SECONDS=300), bản tuổi 100 giây trả ngay bản cũ và đọc lại ở nền, nên lượt sau thấy tin đã đóng', async () => {
+    const c = loadConfig({ ...base, JOBS_CACHE_SECONDS: '300' });
+    let now = JOBS_NOW;
+    const { app: a, google } = setup({
+      tabs: { job: [JOB_HEADER, jobRow('26001')] },
+      jobs: { now: () => now, ttlMs: c.JOBS_CACHE_SECONDS * 1000, maxAgeMs: c.JOBS_CACHE_MAX_AGE_SECONDS * 1000, waitMs: 3000 },
+    });
+    expect(await ids(a)).toEqual(['26001']);
+    google.state.tabs.get('job')![1]![2] = 'Đóng';
+    now = at(100);
+    expect(await ids(a)).toEqual(['26001']); // trả ngay bản cũ, không chờ
+    await new Promise((r) => setTimeout(r, 50)); // lượt đọc nền xong
     expect(await ids(a)).toEqual([]);
   });
 

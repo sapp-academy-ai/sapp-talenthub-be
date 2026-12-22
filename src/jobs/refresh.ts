@@ -36,17 +36,17 @@ function sameSecret(given: string | undefined, expected: string): boolean {
 }
 
 /**
- * Lệnh làm mới danh sách tin: một lượt đọc Google tại một thời điểm. Lệnh tới lúc đang đọc chờ một lượt nối đuôi chung
- * (một cụm lệnh tốn tối đa hai lượt đọc), vì lượt đang chạy có thể đã chụp Sheet trước thay đổi của lệnh đó. Sau mỗi
- * lượt có khoảng nghỉ tối thiểu; lệnh tới trong khoảng nghỉ nhận 429 và được hẹn một lượt đọc khi hết khoảng nghỉ, để
- * không ai phải gọi lại. Đọc xong thì báo FE làm mới (nếu có cấu hình); FE lỗi chỉ ghi cảnh báo, không làm lệnh lỗi.
+ * Lệnh làm mới danh sách tin: một lượt đọc Google tại một thời điểm. Lệnh tới lúc đang đọc chờ một lượt nối đuôi chung,
+ * vì lượt đang chạy có thể đã chụp Sheet trước thay đổi của lệnh đó. Mọi lượt đọc thật bắt đầu cách lúc lượt trước KẾT THÚC
+ * ít nhất `minIntervalMs` (lượt nối đuôi chờ hết khoảng nghỉ rồi mới đọc, người gọi chờ nó và nhận 200); lệnh tới lúc rảnh
+ * mà còn trong khoảng nghỉ nhận 429 và được hẹn một lượt đọc khi hết khoảng nghỉ, để không ai phải gọi lại. Đọc xong thì báo FE làm mới (nếu có cấu hình); FE lỗi chỉ ghi cảnh báo, không làm lệnh lỗi.
  */
 export function jobsRefresher(catalog: JobCatalog, options: JobsRefreshOptions, logger: Logger): JobsRefresher {
   const now = options.now ?? (() => new Date());
   const send = options.fetch ?? fetch;
   let inflight: Promise<void> | undefined;
-  let trailing: Promise<void> | undefined;
-  let timer: NodeJS.Timeout | undefined;
+  let scheduled: Promise<void> | undefined;
+  let wake: (() => void) | undefined;
   let lastReadAt: number | undefined;
 
   async function notifyFrontend(): Promise<void> {
@@ -86,51 +86,64 @@ export function jobsRefresher(catalog: JobCatalog, options: JobsRefreshOptions, 
     return running;
   }
 
-  /**
-   * Yêu cầu một lượt đọc mà Sheet được chụp SAU lúc gọi. Không có lượt nào đang chạy: bắt đầu ngay. Đang có một lượt: nó có
-   * thể đã chụp Sheet trước khi thay đổi của người gọi, nên chờ nó xong rồi đọc thêm đúng MỘT lượt nối đuôi; mọi người tới
-   * trong lúc lượt đang chạy dùng chung lượt nối đuôi đó. Lỗi của lượt trước không lan sang lượt nối đuôi.
-   */
-  function readAfterNow(): Promise<void> {
-    if (!inflight) return start();
-    if (!trailing) {
-      const previous = inflight;
-      const next: Promise<void> = previous
-        .then(
-          () => undefined,
-          () => undefined,
-        )
-        .then(() => {
-          if (trailing === next) trailing = undefined;
-          return start();
-        });
-      trailing = next;
-    }
-    return trailing;
+  /** Còn bao lâu nữa mới được bắt đầu lượt đọc thật kế tiếp (0 = được ngay). Khoảng nghỉ tính từ lúc lượt đọc trước KẾT THÚC. */
+  function msUntilAllowed(): number {
+    if (lastReadAt === undefined) return 0;
+    return Math.max(0, options.minIntervalMs - (now().getTime() - lastReadAt));
   }
 
-  /** Lệnh bị 429 vẫn phải có hiệu lực: hết khoảng nghỉ tự đọc một lượt (nhiều lệnh 429 gộp một lịch). Timer không giữ tiến trình sống. */
-  function scheduleTrailingRead(waitMs: number): void {
-    if (timer) return;
-    timer = setTimeout(() => {
-      timer = undefined;
-      readAfterNow().catch(() => undefined); // lỗi đã được ghi log ở catalog; không có ai chờ để nhận
-    }, waitMs);
-    timer.unref();
+  /**
+   * Yêu cầu một lượt đọc mà Sheet được chụp SAU lúc gọi, không bao giờ bắt đầu sớm hơn khoảng nghỉ. Chỉ có một lượt hẹn tại
+   * một thời điểm; mọi người gọi trong lúc nó chưa bắt đầu dùng chung nó. Lượt hẹn chờ lượt đang chạy (nếu có, vì nó có thể
+   * đã chụp Sheet trước thay đổi của người gọi) xong, rồi chờ hết khoảng nghỉ, rồi mới đọc. Lỗi của lượt trước không lan sang.
+   */
+  function schedule(): Promise<void> {
+    if (scheduled) return scheduled;
+    const next: Promise<void> = (async () => {
+      await null; // luôn bất đồng bộ, để `scheduled = next` bên dưới chạy trước khi thân hàm xoá nó
+      if (inflight) await inflight.catch(() => undefined);
+      const waitMs = msUntilAllowed();
+      if (waitMs > 0) {
+        await new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, waitMs);
+          t.unref(); // timer không giữ tiến trình sống
+          wake = () => {
+            clearTimeout(t);
+            resolve();
+          };
+        });
+      }
+      wake = undefined;
+      scheduled = undefined;
+      return start();
+    })();
+    scheduled = next;
+    return next;
   }
 
   return {
     authorized: (given) => sameSecret(given, options.secret),
 
     async run() {
-      if (!inflight && !trailing && lastReadAt !== undefined) {
-        const waitMs = options.minIntervalMs - (now().getTime() - lastReadAt);
-        if (waitMs > 0) {
-          scheduleTrailingRead(waitMs);
-          return { kind: 'too_soon', retryAfterSeconds: Math.ceil(waitMs / 1000) };
-        }
+      if (inflight) {
+        // Lượt đang chạy có thể đã chụp Sheet trước thay đổi của lệnh này: chờ lượt hẹn kế tiếp (tối đa phần còn lại của
+        // lượt đang chạy + khoảng nghỉ + một lượt đọc).
+        await schedule();
+        return { kind: 'done' };
       }
-      await readAfterNow();
+      const waitMs = msUntilAllowed();
+      if (scheduled) {
+        if (waitMs > 0) return { kind: 'too_soon', retryAfterSeconds: Math.ceil(waitMs / 1000) }; // lượt hẹn sẽ phủ lệnh này
+        wake?.(); // khoảng nghỉ vừa hết, timer chưa kịp nổ: lệnh gọi lại gộp vào đúng lượt đó, không đọc thêm lượt nữa
+        await scheduled;
+        return { kind: 'done' };
+      }
+      if (waitMs > 0) {
+        // Lệnh bị 429 vẫn phải có hiệu lực: hẹn một lượt đọc khi hết khoảng nghỉ (nhiều lệnh 429 dùng chung một lượt).
+        schedule().catch(() => undefined); // lỗi đã ghi log ở catalog; không có ai chờ để nhận
+        return { kind: 'too_soon', retryAfterSeconds: Math.ceil(waitMs / 1000) };
+      }
+      await start();
       return { kind: 'done' };
     },
   };

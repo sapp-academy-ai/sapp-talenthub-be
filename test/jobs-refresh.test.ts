@@ -100,8 +100,8 @@ describe('POST /api/jobs/refresh', () => {
     expect(google.state.requests).toHaveLength(0);
   });
 
-  it('AC3: 20 lệnh cùng lúc → hai lần đọc Google (lượt đang chạy + một lượt nối đuôi dùng chung), cả 20 đều 200', async () => {
-    const { app: a, google } = setup({ tabs: openTab(), jobs: { refresh: { secret: SECRET } } });
+  it('AC3: 20 lệnh cùng lúc → hai lần đọc Google (lượt đang chạy + một lượt nối đuôi dùng chung chờ hết khoảng nghỉ), cả 20 đều 200', async () => {
+    const { app: a, google } = setup({ tabs: openTab(), jobs: { refresh: { secret: SECRET, minIntervalMs: 200 } } });
     let release!: () => void;
     google.state.hold.push({ match: /values/, until: new Promise<void>((r) => (release = r)) });
     const calls = Array.from({ length: 20 }, () => refresh(a, SECRET).then((r) => r));
@@ -159,7 +159,7 @@ describe('POST /api/jobs/refresh', () => {
     const fakeFetch: typeof fetch = async () => (called++, new Response('{}'));
     const { app: a, google } = setup({
       tabs: openTab(),
-      jobs: { refresh: { secret: SECRET, feUrl: 'https://fe.example/x', feSecret: 'fe', fetch: fakeFetch } },
+      jobs: { refresh: { secret: SECRET, minIntervalMs: 200, feUrl: 'https://fe.example/x', feSecret: 'fe', fetch: fakeFetch } },
     });
     let release!: () => void;
     google.state.hold.push({ match: /values/, until: new Promise<void>((r) => (release = r)) });
@@ -241,7 +241,7 @@ describe('POST /api/jobs/refresh', () => {
   const three = () => ({ job: [JOB_HEADER, jobRow('26001'), jobRow('26002'), jobRow('26003')], nhat_ky: [['thoi_diem']] });
 
   it('D2: lệnh tới khi lượt đọc trước đang chạy (đã chụp Sheet cũ) chờ một lượt đọc nối đuôi → tin đóng giữa chừng cũng biến', async () => {
-    const { app: a, google } = setup({ tabs: three(), jobs: { refresh: { secret: SECRET } } });
+    const { app: a, google } = setup({ tabs: three(), jobs: { refresh: { secret: SECRET, minIntervalMs: 200 } } });
     let release!: () => void;
     google.state.hold.push({ match: /values/, until: new Promise<void>((r) => (release = r)) });
     google.state.tabs.get('job')![1]![2] = 'Đóng'; // tin A (26001) đóng trước lệnh #1
