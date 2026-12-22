@@ -9,7 +9,9 @@ Chỉ ghi trạng thái hiện hành, viết đè khi repo đổi. Không lịch
 - Hợp đồng API với FE: `kb/decisions/2026-12-21-hop-dong-api-tin-tuyen-dung.md`; quy tắc hiện tin: `kb/specs/2026-12-21-api-tin-tuyen-dung.md`.
 - Tab `tin_base` do Apps Script của HR ghi; BE chỉ đọc: `kb/decisions/2026-12-21-sync-base-o-talenthub.md`.
 - JD tin TalentHub: file ở `link_jd` (Google Docs xuất thẳng; Word, PDF qua bản Docs tạm rồi xoá); JD tin Base: cột `jd_html`. Đều làm sạch trước khi trả.
-- Tin và JD đệm trong bộ nhớ `JOBS_CACHE_SECONDS`; Google lỗi thì trả bản gần nhất.
+- Tin hiện khi đang mở, công khai, đã tới ngày mở và còn hạn; tin Base có cột `trang_thai` thì chỉ giá trị đang tuyển: `kb/specs/2026-12-22-an-tin-dong-tuc-thi.md`.
+- Tin và JD đệm trong bộ nhớ (`JOBS_CACHE_SECONDS`, tối đa `JOBS_CACHE_MAX_AGE_SECONDS`); Google lỗi thì trả bản gần nhất.
+- `POST /api/jobs/refresh` (khoá `JOBS_REFRESH_SECRET`, trống = tắt) đọc lại tin ngay và báo FE làm mới khi có `JOBS_FE_REVALIDATE_URL`; Apps Script HR và `sapp-careers` chưa gọi/nhận lệnh này.
 - `POST /api/applications` ghi hồ sơ vào các tab CMS đọc, CV ở `03_CV_Apply/<năm>/<mã tin>/`: `kb/specs/2026-12-21-ghi-ho-so-theo-cau-truc-cms.md`.
 - Mỗi lần nộp có một dòng sổ ở tab `ung_tuyen_website`, ghi trạng thái vào CMS và `ma_don_ats`; tin Base, tin đóng, lỗi ghi chỉ có ở sổ.
 - Nộp hồ sơ: `ten_vi_tri` lấy theo tin đang hiện khi `job_id` khớp; chặn mã lạ khi `APPLICATIONS_REJECT_UNKNOWN_JOB=true` (mặc định tắt).

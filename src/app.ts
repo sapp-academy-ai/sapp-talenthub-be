@@ -4,7 +4,8 @@ import multer from 'multer';
 import { applicationsRouter, type ApplicationsRouterOptions } from './applications/router.js';
 import { AppError, ERRORS } from './errors.js';
 import type { JobCatalog } from './jobs/catalog.js';
-import { jobsRouter } from './jobs/router.js';
+import { jobsRefresher, type JobsRefreshOptions } from './jobs/refresh.js';
+import { jobsRefreshRouter, jobsRouter } from './jobs/router.js';
 import type { Logger } from './logger.js';
 
 export interface AppOptions extends ApplicationsRouterOptions {
@@ -13,6 +14,8 @@ export interface AppOptions extends ApplicationsRouterOptions {
   logger: Logger;
   /** Danh sách tin cho GET /api/jobs; không có thì không mở các đường dẫn này. */
   jobs?: JobCatalog;
+  /** Lệnh làm mới POST /api/jobs/refresh; không có hay khoá trống thì không mở đường này. */
+  jobsRefresh?: JobsRefreshOptions;
 }
 
 /** Đổi lỗi của multer (file quá lớn, quá nhiều trường…) sang mã lỗi của BE. */
@@ -41,21 +44,26 @@ export function createApp(options: AppOptions): express.Express {
   app.disable('x-powered-by');
   app.set('trust proxy', options.trustProxy);
 
-  app.use(
-    cors({
-      // Danh sách rỗng = không trả header CORS nào: trình duyệt ở domain khác sẽ bị chặn.
-      origin: options.corsOrigins.length ? options.corsOrigins : false,
-      methods: ['POST', 'GET', 'OPTIONS'],
-      maxAge: 600,
-    }),
-  );
+  const publicCors = cors({
+    // Danh sách rỗng = không trả header CORS nào: trình duyệt ở domain khác sẽ bị chặn.
+    origin: options.corsOrigins.length ? options.corsOrigins : false,
+    methods: ['POST', 'GET', 'OPTIONS'],
+    maxAge: 600,
+  });
+  // Lệnh làm mới chỉ cho máy chủ gọi máy chủ: gắn trước CORS để không bao giờ có header CORS, kể cả với origin được phép.
+  if (options.jobs && options.jobsRefresh?.secret) {
+    app.use(jobsRefreshRouter(jobsRefresher(options.jobs, options.jobsRefresh, options.logger)));
+  }
+  app.use(publicCors);
 
   app.get('/healthz', (_req, res) => {
     res.json({ ok: true });
   });
 
   app.use(applicationsRouter(options));
-  if (options.jobs) app.use(jobsRouter(options.jobs));
+  if (options.jobs) {
+    app.use(jobsRouter(options.jobs));
+  }
 
   app.use((_req, _res, next) => next(new AppError('NOT_FOUND')));
 

@@ -32,6 +32,19 @@ export interface JobsOptions {
   /** Đồng hồ của danh sách tin (mặc định 2026-12-21 10:00 giờ VN). */
   now?: () => Date;
   ttlMs?: number;
+  /** Tuổi tối đa của bản tin (mặc định gấp đôi ttlMs). */
+  maxAgeMs?: number;
+  /** Hạn chờ đọc lại khi bản quá tuổi tối đa (mặc định 5000). */
+  waitMs?: number;
+  /** Bật POST /api/jobs/refresh. */
+  refresh?: {
+    secret: string;
+    minIntervalMs?: number;
+    feUrl?: string;
+    feSecret?: string;
+    feTimeoutMs?: number;
+    fetch?: typeof fetch;
+  };
   talentHubSheet?: string | null;
   baseSheet?: string | null;
   rejectUnknownJob?: boolean;
@@ -90,6 +103,8 @@ export function setup(
       talentHubSheet: opts.jobs.talentHubSheet === undefined ? 'job' : opts.jobs.talentHubSheet,
       baseSheet: opts.jobs.baseSheet === undefined ? 'tin_base' : opts.jobs.baseSheet,
       ttlMs: opts.jobs.ttlMs ?? 300_000,
+      maxAgeMs: opts.jobs.maxAgeMs ?? (opts.jobs.ttlMs ?? 300_000) * 2,
+      waitMs: opts.jobs.waitMs,
       logger: opts.logger ?? silentLogger,
       now: opts.jobs.now ?? (() => JOBS_NOW),
     });
@@ -120,6 +135,15 @@ export function setup(
     trustProxy: 0,
     logger: opts.logger ?? silentLogger,
     jobs,
+    jobsRefresh: opts.jobs?.refresh && {
+      secret: opts.jobs.refresh.secret,
+      minIntervalMs: opts.jobs.refresh.minIntervalMs ?? 10_000,
+      feUrl: opts.jobs.refresh.feUrl ?? '',
+      feSecret: opts.jobs.refresh.feSecret ?? '',
+      feTimeoutMs: opts.jobs.refresh.feTimeoutMs,
+      fetch: opts.jobs.refresh.fetch,
+      now: opts.jobs.now ?? (() => JOBS_NOW),
+    },
   });
   return { app, google: g, jobs, scheduled };
 }

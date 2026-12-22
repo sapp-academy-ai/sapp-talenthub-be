@@ -8,7 +8,7 @@ import { jobCatalog } from './jobs/catalog.js';
 import { sheets } from './google/sheets.js';
 import { logger } from './logger.js';
 
-const config = loadConfig();
+const config = loadConfig(process.env, (message) => logger.warn('config_adjusted', { detail: message }));
 
 const google = googleClient({
   clientId: config.GOOGLE_OAUTH_CLIENT_ID,
@@ -26,6 +26,8 @@ const jobs = jobCatalog({
   talentHubSheet: config.JOBS_TALENTHUB_SHEET_NAME || null,
   baseSheet: config.JOBS_BASE_SHEET_NAME || null,
   ttlMs: config.JOBS_CACHE_SECONDS * 1000,
+  maxAgeMs: config.JOBS_CACHE_MAX_AGE_SECONDS * 1000,
+  waitMs: config.JOBS_REFRESH_WAIT_SECONDS * 1000,
   logger,
 });
 
@@ -51,6 +53,12 @@ const app = createApp({
   trustProxy: config.TRUST_PROXY,
   logger,
   jobs,
+  jobsRefresh: {
+    secret: config.JOBS_REFRESH_SECRET,
+    minIntervalMs: config.JOBS_REFRESH_MIN_INTERVAL_SECONDS * 1000,
+    feUrl: config.JOBS_FE_REVALIDATE_URL,
+    feSecret: config.JOBS_FE_REVALIDATE_SECRET,
+  },
 });
 
 const server = app.listen(config.PORT, () => {
@@ -60,6 +68,8 @@ const server = app.listen(config.PORT, () => {
     jobsTalentHub: config.JOBS_TALENTHUB_SHEET_NAME || 'off',
     jobsBase: config.JOBS_BASE_SHEET_NAME || 'off',
     rejectUnknownJob: config.APPLICATIONS_REJECT_UNKNOWN_JOB,
+    jobsRefreshRoute: config.JOBS_REFRESH_SECRET ? 'on' : 'off',
+    jobsFeRevalidate: config.JOBS_FE_REVALIDATE_URL && config.JOBS_FE_REVALIDATE_SECRET ? 'on' : 'off',
   });
 });
 

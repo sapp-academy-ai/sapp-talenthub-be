@@ -16,8 +16,12 @@ export interface JobCatalogDeps {
   talentHubSheet: string | null;
   /** Tab tin Base do script HR ghi; null = tắt nguồn Base. */
   baseSheet: string | null;
-  /** Khoảng làm mới bộ nhớ đệm (danh sách và JD). */
+  /** Bản tin dưới tuổi này dùng thẳng; quá tuổi thì trả ngay bản cũ và đọc lại ở nền. JD có chu kỳ riêng: max(ttlMs, 5 phút). */
   ttlMs: number;
+  /** Bản tin từ tuổi này trở lên thì lượt hỏi kế tiếp chờ đọc lại (tối đa waitMs). Mặc định gấp đôi ttlMs. */
+  maxAgeMs?: number;
+  /** Hạn chờ đọc lại khi bản quá tuổi tối đa; hết hạn vẫn trả bản tốt gần nhất. Mặc định 5000. */
+  waitMs?: number;
   logger: Logger;
   now?: () => Date;
 }
@@ -34,6 +38,11 @@ export interface JobCatalog {
   detail(id: string): Promise<{ job: JobDetail; related: JobSummary[] } | null>;
   /** Tin đang hiện theo mã (dùng khi nhận hồ sơ); không có: null. */
   find(id: string): Promise<Job | null>;
+  /**
+   * Đọc lại Google ngay và thay bản đang giữ (lệnh làm mới). Lỗi thì ném và giữ nguyên bản cũ. Lượt đọc nền đã bắt đầu
+   * trước đó mà xong sau không ghi đè bản mới.
+   */
+  reload(): Promise<void>;
 }
 
 interface Snapshot {
@@ -78,11 +87,18 @@ function facet(values: { value: string; label: string }[]): Facet[] {
 }
 
 const JD_CACHE_MAX = 500;
+/** JD không đọc lại thường hơn mỗi 5 phút dù khoảng đệm tin ngắn hơn: rút ngắn đệm tin không được tăng số lần gọi Drive. */
+const JD_MIN_TTL_MS = 300_000;
 
 export function jobCatalog(deps: JobCatalogDeps): JobCatalog {
   const now = deps.now ?? (() => new Date());
+  const maxAgeMs = deps.maxAgeMs ?? deps.ttlMs * 2;
+  const waitMs = deps.waitMs ?? 5000;
+  const jdTtlMs = Math.max(deps.ttlMs, JD_MIN_TTL_MS);
   let snapshot: Snapshot | undefined;
   let loading: Promise<Snapshot> | undefined;
+  /** Tăng mỗi lần reload(): kết quả của lượt đọc thuộc đời cũ hơn là bản cũ hơn, không được ghi đè. */
+  let generation = 0;
   const jdCache = new Map<string, { html: string; at: number }>();
   const jdLoading = new Map<string, Promise<string>>();
 
@@ -128,45 +144,76 @@ export function jobCatalog(deps: JobCatalogDeps): JobCatalog {
     return { jobs: merged, loadedAt: at.getTime(), generatedAt: vnIso(at) };
   }
 
-  /** Một lượt đọc Google tại một thời điểm; lỗi thì giữ bản cũ (nếu có) và ghi log. */
-  function refresh(): Promise<Snapshot> {
-    loading ??= load()
-      .then((fresh) => (snapshot = fresh))
+  /** Bắt đầu một lượt đọc Google; lỗi thì giữ bản cũ (nếu có) và ghi log. */
+  function startLoad(): Promise<Snapshot> {
+    const born = generation;
+    const reading: Promise<Snapshot> = load()
+      .then((fresh) => {
+        // Lệnh làm mới đã chen vào: lượt này là bản cũ hơn nên không ghi đè bản đã có. Nhưng chưa có bản nào (lệnh làm mới
+        // lỗi) thì bản này vẫn tốt hơn không có gì: giữ lại.
+        if (born !== generation && snapshot) return snapshot;
+        return (snapshot = fresh);
+      })
       .catch((err: unknown) => {
         deps.logger.error('jobs_refresh_failed', {
           detail: err instanceof Error ? err.message : 'unknown',
           servingFrom: snapshot?.generatedAt ?? null,
         });
         // Lùi lại một chu kỳ trước khi thử lại, để lúc Google sập không mỗi lượt xem lại gọi Google.
-        if (snapshot) snapshot = { ...snapshot, loadedAt: now().getTime() };
+        if (snapshot && born === generation) snapshot = { ...snapshot, loadedAt: now().getTime() };
         throw err;
       })
       .finally(() => {
-        loading = undefined;
+        if (loading === reading) loading = undefined;
       });
+    return reading;
+  }
+
+  /** Một lượt đọc Google tại một thời điểm. */
+  function refresh(): Promise<Snapshot> {
+    loading ??= startLoad();
     return loading;
   }
 
   /**
-   * Bản tin hiện hành. Chưa có bản nào: chờ đọc (lỗi thì 502). Đã có nhưng quá hạn: trả ngay bản cũ và làm mới ở nền,
-   * để Google chậm không làm treo trang hay lượt nộp hồ sơ.
+   * Bản tin hiện hành. Chưa có bản nào: chờ đọc (lỗi thì 502). Tuổi dưới ttlMs: dùng thẳng. Từ ttlMs tới dưới maxAgeMs:
+   * trả ngay bản cũ và đọc lại ở nền. Từ maxAgeMs: chờ lượt đọc lại tối đa waitMs rồi trả bản mới (hoặc bản tốt gần nhất
+   * nếu Google chậm hay lỗi). Có bản tốt thì không bao giờ lỗi, để Google chậm không làm treo trang hay lượt nộp hồ sơ.
    */
   async function current(): Promise<Snapshot> {
     if (!snapshot) return refresh();
-    if (now().getTime() - snapshot.loadedAt >= deps.ttlMs) refresh().catch(() => undefined);
+    const age = now().getTime() - snapshot.loadedAt;
+    if (age < deps.ttlMs) return snapshot;
+    const reading = refresh();
+    reading.catch(() => undefined);
+    if (age < maxAgeMs) return snapshot;
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, waitMs);
+    });
+    try {
+      await Promise.race([reading, timeout]);
+    } catch {
+      // Đọc lại lỗi: refresh() đã ghi log; trả bản tốt gần nhất.
+    } finally {
+      clearTimeout(timer);
+    }
     return snapshot;
   }
 
-  /** Tin còn hiện ở thời điểm hỏi (bản đệm có thể được đọc từ hôm qua: tin hết hạn lúc 0h phải biến ngay). */
+  /**
+   * Tin đang hiện ở thời điểm hỏi: đã tới ngày mở và chưa quá hạn (giờ VN). Bản đệm có thể được đọc từ hôm qua:
+   * tin hết hạn lúc 0h phải biến ngay, tin tới ngày mở lúc 0h hiện ngay.
+   */
   async function visible(): Promise<{ snap: Snapshot; jobs: Job[] }> {
     const snap = await current();
     const today = vnToday(now());
-    return { snap, jobs: snap.jobs.filter((j) => j.deadline >= today) };
+    return { snap, jobs: snap.jobs.filter((j) => j.openDate <= today && j.deadline >= today) };
   }
 
   async function exportJd(fileId: string): Promise<string> {
     const hit = jdCache.get(fileId);
-    if (hit && now().getTime() - hit.at < deps.ttlMs) return hit.html;
+    if (hit && now().getTime() - hit.at < jdTtlMs) return hit.html;
     let pending = jdLoading.get(fileId);
     if (!pending) {
       pending = deps.drive
@@ -204,6 +251,12 @@ export function jobCatalog(deps: JobCatalogDeps): JobCatalog {
   }
 
   return {
+    async reload() {
+      generation++;
+      loading = startLoad();
+      await loading;
+    },
+
     async list() {
       const { snap, jobs } = await visible();
       return {
