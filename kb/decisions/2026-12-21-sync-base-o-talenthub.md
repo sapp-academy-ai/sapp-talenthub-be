@@ -42,6 +42,7 @@ không ghi vào. Mỗi lần sync nên thay cả tab (tin đóng trên Base bi�
 | `luong_min`, `luong_max` | | Số |
 | `tien_te` | | `vnd`, `usd`… |
 | `jd_html` | | Nội dung JD (HTML của Base). BE làm sạch trước khi trả ra. Một ô Sheets tối đa 50.000 ký tự |
+| `trang_thai` | | Trạng thái tin trên Base. Có cột thì chỉ dòng mang "Mở", "Đang tuyển", `open` hay `active` (không phân biệt hoa thường) được hiện; giá trị khác, ô trống bị ẩn. Không có cột thì mọi dòng hợp lệ hiện (spec `kb/specs/2026-12-22-an-tin-dong-tuc-thi.md`) |
 | `lan_sync` | | Thời điểm sync (chỉ để người xem tab biết) |
 
 Không ghi vào tab này: người quản lý tin, số lượng cần tuyển, ứng viên, hay bất kỳ dữ liệu cá nhân nào.
