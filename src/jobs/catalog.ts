@@ -16,7 +16,7 @@ export interface JobCatalogDeps {
   talentHubSheet: string | null;
   /** Tab tin Base do script HR ghi; null = tắt nguồn Base. */
   baseSheet: string | null;
-  /** Bản tin dưới tuổi này dùng thẳng; quá tuổi thì trả ngay bản cũ và đọc lại ở nền. Cũng là chu kỳ làm mới JD. */
+  /** Bản tin dưới tuổi này dùng thẳng; quá tuổi thì trả ngay bản cũ và đọc lại ở nền. JD có chu kỳ riêng: max(ttlMs, 5 phút). */
   ttlMs: number;
   /** Bản tin từ tuổi này trở lên thì lượt hỏi kế tiếp chờ đọc lại (tối đa waitMs). Mặc định gấp đôi ttlMs. */
   maxAgeMs?: number;
@@ -87,11 +87,14 @@ function facet(values: { value: string; label: string }[]): Facet[] {
 }
 
 const JD_CACHE_MAX = 500;
+/** JD không đọc lại thường hơn mỗi 5 phút dù khoảng đệm tin ngắn hơn: rút ngắn đệm tin không được tăng số lần gọi Drive. */
+const JD_MIN_TTL_MS = 300_000;
 
 export function jobCatalog(deps: JobCatalogDeps): JobCatalog {
   const now = deps.now ?? (() => new Date());
   const maxAgeMs = deps.maxAgeMs ?? deps.ttlMs * 2;
   const waitMs = deps.waitMs ?? 5000;
+  const jdTtlMs = Math.max(deps.ttlMs, JD_MIN_TTL_MS);
   let snapshot: Snapshot | undefined;
   let loading: Promise<Snapshot> | undefined;
   /** Tăng mỗi lần reload(): kết quả của lượt đọc thuộc đời cũ hơn là bản cũ hơn, không được ghi đè. */
@@ -146,7 +149,9 @@ export function jobCatalog(deps: JobCatalogDeps): JobCatalog {
     const born = generation;
     const reading: Promise<Snapshot> = load()
       .then((fresh) => {
-        if (born !== generation) return snapshot ?? fresh; // lệnh làm mới đã chen vào: lượt này là bản cũ hơn
+        // Lệnh làm mới đã chen vào: lượt này là bản cũ hơn nên không ghi đè bản đã có. Nhưng chưa có bản nào (lệnh làm mới
+        // lỗi) thì bản này vẫn tốt hơn không có gì: giữ lại.
+        if (born !== generation && snapshot) return snapshot;
         return (snapshot = fresh);
       })
       .catch((err: unknown) => {
@@ -208,7 +213,7 @@ export function jobCatalog(deps: JobCatalogDeps): JobCatalog {
 
   async function exportJd(fileId: string): Promise<string> {
     const hit = jdCache.get(fileId);
-    if (hit && now().getTime() - hit.at < deps.ttlMs) return hit.html;
+    if (hit && now().getTime() - hit.at < jdTtlMs) return hit.html;
     let pending = jdLoading.get(fileId);
     if (!pending) {
       pending = deps.drive

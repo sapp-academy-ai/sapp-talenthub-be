@@ -16,6 +16,21 @@ const list = (value: string) =>
 
 const required = (name: string) => z.string({ error: `${name} là bắt buộc.` }).trim().min(1, `${name} là bắt buộc.`);
 
+/** '' (tắt), https://…, hoặc http:// tới localhost / 127.0.0.1 (chạy thử trên máy). */
+function isSafeFeUrl(v: string): boolean {
+  if (v === '') return true;
+  try {
+    const u = new URL(v);
+    if (u.protocol === 'https:') return u.hostname !== '';
+    return u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
+  } catch {
+    return false;
+  }
+}
+
+/** Tuổi tối đa mặc định của bản tin (giây): tin đóng biến trong khoảng này dù không có lệnh làm mới. */
+const DEFAULT_MAX_AGE_SECONDS = 120;
+
 const emptyToUndefined = (v: unknown) => (v === '' ? undefined : v);
 
 const schema = z
@@ -48,13 +63,17 @@ const schema = z
     JOBS_CACHE_SECONDS: z.coerce.number().int().min(10).max(3600).default(60),
     /**
      * Tuổi tối đa (giây) của bản tin được trả mà không chờ: quá tuổi này, lượt hỏi kế tiếp chờ đọc lại (tối đa
-     * JOBS_REFRESH_WAIT_SECONDS). Không đặt: 120, hay gấp đôi JOBS_CACHE_SECONDS nếu .env cũ đặt khoảng đệm dài hơn.
+     * JOBS_REFRESH_WAIT_SECONDS). Không đặt: 120. Khoảng đệm JOBS_CACHE_SECONDS lớn hơn mức này bị kẹp xuống bằng nó (có cảnh báo).
      */
     JOBS_CACHE_MAX_AGE_SECONDS: z.preprocess(emptyToUndefined, z.coerce.number().int().min(10).max(7200).optional()),
     /** Hạn chờ đọc lại (giây) khi bản tin quá tuổi tối đa; hết hạn vẫn trả bản tốt gần nhất. */
     JOBS_REFRESH_WAIT_SECONDS: z.coerce.number().int().min(1).max(30).default(5),
     /** Khoá của POST /api/jobs/refresh (header x-refresh-secret). Để trống = lệnh làm mới không tồn tại (404). */
-    JOBS_REFRESH_SECRET: z.string().trim().default(''),
+    JOBS_REFRESH_SECRET: z
+      .string()
+      .trim()
+      .default('')
+      .refine((v) => v === '' || v.length >= 16, 'JOBS_REFRESH_SECRET cần ít nhất 16 ký tự (hoặc để trống để tắt lệnh làm mới).'),
     /** Khoảng nghỉ tối thiểu (giây) giữa hai lần đọc Google thật theo lệnh làm mới; gọi sớm hơn nhận 429. */
     JOBS_REFRESH_MIN_INTERVAL_SECONDS: z.coerce.number().int().min(1).max(3600).default(10),
     /** Địa chỉ FE nhận yêu cầu làm mới sau khi BE làm mới xong (POST, khoá trong header). Để trống = bỏ qua bước này. */
@@ -62,7 +81,7 @@ const schema = z
       .string()
       .trim()
       .default('')
-      .refine((v) => v === '' || /^https?:\/\/[^\s]+$/i.test(v), 'JOBS_FE_REVALIDATE_URL cần là địa chỉ http(s).'),
+      .refine(isSafeFeUrl, 'JOBS_FE_REVALIDATE_URL cần là địa chỉ https (http chỉ cho localhost hay 127.0.0.1).'),
     /** Khoá gửi kèm (header x-revalidate-secret) khi gọi JOBS_FE_REVALIDATE_URL. */
     JOBS_FE_REVALIDATE_SECRET: z.string().trim().default(''),
     /** true: hồ sơ gửi mã không phải tin đang hiện bị từ chối. Mặc định tắt để form đang chạy (mã Base) không hỏng. */
@@ -80,23 +99,29 @@ const schema = z
       .refine((exts) => exts.length > 0, 'CV_ALLOWED_EXTENSIONS cần ít nhất một đuôi file.')
       .refine((exts) => exts.every((ext) => ext in CV_TYPES), `CV_ALLOWED_EXTENSIONS chỉ nhận: ${Object.keys(CV_TYPES).join(', ')}.`),
   })
-  .superRefine((env, ctx) => {
-    if (env.JOBS_CACHE_MAX_AGE_SECONDS !== undefined && env.JOBS_CACHE_MAX_AGE_SECONDS < env.JOBS_CACHE_SECONDS) {
-      ctx.addIssue({ code: 'custom', path: ['JOBS_CACHE_MAX_AGE_SECONDS'], message: 'JOBS_CACHE_MAX_AGE_SECONDS không được nhỏ hơn JOBS_CACHE_SECONDS.' });
-    }
-  })
-  .transform((env) => ({ ...env, JOBS_CACHE_MAX_AGE_SECONDS: env.JOBS_CACHE_MAX_AGE_SECONDS ?? Math.max(120, env.JOBS_CACHE_SECONDS * 2) }));
+  .transform((env) => ({ ...env, JOBS_CACHE_MAX_AGE_SECONDS: env.JOBS_CACHE_MAX_AGE_SECONDS ?? DEFAULT_MAX_AGE_SECONDS }));
 
 export type AppConfig = Omit<z.output<typeof schema>, 'CV_ALLOWED_EXTENSIONS'> & {
   CV_ALLOWED_EXTENSIONS: CvExtension[];
 };
 
-/** Đọc cấu hình từ biến môi trường; sai thì ném một lỗi liệt kê mọi chỗ sai (không in giá trị). */
-export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
+/**
+ * Đọc cấu hình từ biến môi trường; sai thì ném một lỗi liệt kê mọi chỗ sai (không in giá trị).
+ * Khoảng đệm JOBS_CACHE_SECONDS lớn hơn tuổi tối đa (vd. .env cũ đặt 300) không làm BE hỏng: kẹp xuống bằng tuổi tối đa
+ * và báo qua `onWarning`.
+ */
+export function loadConfig(env: Record<string, string | undefined> = process.env, onWarning: (message: string) => void = () => undefined): AppConfig {
   const parsed = schema.safeParse(env);
   if (!parsed.success) {
     const problems = parsed.error.issues.map((issue) => `- ${issue.path.join('.')}: ${issue.message}`);
     throw new Error(`Cấu hình chưa đúng:\n${problems.join('\n')}`);
   }
-  return parsed.data as AppConfig;
+  const config = parsed.data as AppConfig;
+  if (config.JOBS_CACHE_SECONDS > config.JOBS_CACHE_MAX_AGE_SECONDS) {
+    onWarning(
+      `JOBS_CACHE_SECONDS=${config.JOBS_CACHE_SECONDS} lớn hơn JOBS_CACHE_MAX_AGE_SECONDS=${config.JOBS_CACHE_MAX_AGE_SECONDS}: dùng ${config.JOBS_CACHE_MAX_AGE_SECONDS} giây làm khoảng đệm.`,
+    );
+    config.JOBS_CACHE_SECONDS = config.JOBS_CACHE_MAX_AGE_SECONDS;
+  }
+  return config;
 }

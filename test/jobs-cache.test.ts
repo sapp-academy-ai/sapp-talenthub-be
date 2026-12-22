@@ -116,14 +116,100 @@ describe('cấu hình', () => {
     expect([c.JOBS_REFRESH_SECRET, c.JOBS_FE_REVALIDATE_URL, c.JOBS_FE_REVALIDATE_SECRET]).toEqual(['', '', '']);
   });
 
-  it('.env cũ chỉ đặt JOBS_CACHE_SECONDS=300: vẫn nạp được, tuổi tối đa tự là 600', () => {
-    const c = loadConfig({ ...base, JOBS_CACHE_SECONDS: '300' });
-    expect([c.JOBS_CACHE_SECONDS, c.JOBS_CACHE_MAX_AGE_SECONDS]).toEqual([300, 600]);
+  it('D1: .env cũ đặt JOBS_CACHE_SECONDS=300: vẫn nạp được, tuổi tối đa vẫn 120, khoảng đệm bị kẹp xuống 120 và có đúng một cảnh báo nêu cả hai giá trị', () => {
+    const warnings: string[] = [];
+    const c = loadConfig({ ...base, JOBS_CACHE_SECONDS: '300' }, (m) => warnings.push(m));
+    expect([c.JOBS_CACHE_SECONDS, c.JOBS_CACHE_MAX_AGE_SECONDS]).toEqual([120, 120]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('JOBS_CACHE_SECONDS=300');
+    expect(warnings[0]).toContain('JOBS_CACHE_MAX_AGE_SECONDS=120');
   });
 
-  it('tuổi tối đa nhỏ hơn khoảng đệm, hay địa chỉ FE không phải http(s): báo lỗi nêu tên biến', () => {
-    expect(() => loadConfig({ ...base, JOBS_CACHE_SECONDS: '60', JOBS_CACHE_MAX_AGE_SECONDS: '30' })).toThrow(/JOBS_CACHE_MAX_AGE_SECONDS/);
-    expect(() => loadConfig({ ...base, JOBS_FE_REVALIDATE_URL: 'ftp://fe.example/x' })).toThrow(/JOBS_FE_REVALIDATE_URL/);
+  it('D1: tuổi tối đa đặt rõ nhỏ hơn khoảng đệm: không từ chối, kẹp khoảng đệm xuống bằng nó và cảnh báo; không lệch thì không cảnh báo', () => {
+    const warnings: string[] = [];
+    const c = loadConfig({ ...base, JOBS_CACHE_SECONDS: '60', JOBS_CACHE_MAX_AGE_SECONDS: '30' }, (m) => warnings.push(m));
+    expect([c.JOBS_CACHE_SECONDS, c.JOBS_CACHE_MAX_AGE_SECONDS]).toEqual([30, 30]);
+    expect(warnings).toHaveLength(1);
+    const quiet: string[] = [];
+    const ok = loadConfig({ ...base, JOBS_CACHE_SECONDS: '60', JOBS_CACHE_MAX_AGE_SECONDS: '180' }, (m) => quiet.push(m));
+    expect([ok.JOBS_CACHE_SECONDS, ok.JOBS_CACHE_MAX_AGE_SECONDS, quiet.length]).toEqual([60, 180, 0]);
+  });
+
+  it('D1: với .env cũ (JOBS_CACHE_SECONDS=300), tin đóng vẫn biến khi bản tuổi 121 giây, không cần lệnh làm mới', async () => {
+    const c = loadConfig({ ...base, JOBS_CACHE_SECONDS: '300' });
+    let now = JOBS_NOW;
+    const { app: a, google } = setup({
+      tabs: { job: [JOB_HEADER, jobRow('26001')] },
+      jobs: { now: () => now, ttlMs: c.JOBS_CACHE_SECONDS * 1000, maxAgeMs: c.JOBS_CACHE_MAX_AGE_SECONDS * 1000, waitMs: 50 },
+    });
+    expect(await ids(a)).toEqual(['26001']);
+    google.state.tabs.get('job')![1]![2] = 'Đóng';
+    now = at(121);
+    expect(await ids(a)).toEqual([]);
+  });
+
+  it('địa chỉ FE: ftp và http khác localhost bị từ chối nêu tên biến; https, http://localhost và http://127.0.0.1 nhận', () => {
+    for (const bad of ['ftp://fe.example/x', 'http://fe.example/x', 'https://']) {
+      expect(() => loadConfig({ ...base, JOBS_FE_REVALIDATE_URL: bad })).toThrow(/JOBS_FE_REVALIDATE_URL/);
+    }
+    for (const good of ['https://fe.example/api/revalidate', 'http://localhost:3000/api/revalidate', 'http://127.0.0.1:3000/x']) {
+      expect(loadConfig({ ...base, JOBS_FE_REVALIDATE_URL: good }).JOBS_FE_REVALIDATE_URL).toBe(good);
+    }
+  });
+
+  it('D7: khoá làm mới ngắn hơn 16 ký tự bị từ chối nêu tên biến (không in giá trị); 16 ký tự và rỗng nhận', () => {
+    expect(() => loadConfig({ ...base, JOBS_REFRESH_SECRET: 'ngan-15-ky-tu-x' })).toThrow(/JOBS_REFRESH_SECRET/);
+    try {
+      loadConfig({ ...base, JOBS_REFRESH_SECRET: 'ngan-15-ky-tu-x' });
+    } catch (e) {
+      expect(String(e)).not.toContain('ngan-15-ky-tu-x');
+    }
+    expect(loadConfig({ ...base, JOBS_REFRESH_SECRET: 'dung-16-ky-tu-xx' }).JOBS_REFRESH_SECRET).toBe('dung-16-ky-tu-xx');
+    expect(loadConfig({ ...base, JOBS_REFRESH_SECRET: '' }).JOBS_REFRESH_SECRET).toBe('');
+  });
+});
+
+describe('D4, D5 — bộ nhớ đệm JD và lượt đọc đầu tiên', () => {
+  const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const JD_ID = 'JDfile0000000000000000000001';
+
+  it('D4: JD chỉ đọc lại sau 300 giây dù JOBS_CACHE_SECONDS ngắn hơn (không tăng số lần gọi Drive)', async () => {
+    let now = JOBS_NOW;
+    const jobTab = [
+      [...JOB_HEADER, 'link_jd'],
+      [...jobRow('26001'), `https://drive.google.com/file/d/${JD_ID}/view`],
+    ];
+    const { app: a, google } = setup({ tabs: { job: jobTab }, jobs: { now: () => now, ttlMs: 60_000, maxAgeMs: 120_000, waitMs: 50 } });
+    google.state.files.push({ id: JD_ID, name: 'JD.docx', mimeType: DOCX, parents: ['thu-muc-02-job'], content: Buffer.from('goc'), trashed: false });
+    google.state.converted.set(JD_ID, '<p>JD</p>');
+    const copies = () => google.state.requests.filter((r) => r.method === 'POST' && r.url.includes('/copy')).length;
+    await detail(a, '26001').expect(200);
+    expect(copies()).toBe(1);
+    now = at(200);
+    expect((await detail(a, '26001').expect(200)).body.data.job.descriptionHtml).toBe('<p>JD</p>');
+    expect(copies()).toBe(1);
+    now = at(301);
+    await detail(a, '26001').expect(200);
+    expect(copies()).toBe(2);
+  });
+
+  it('D5: lượt đọc đầu tiên xong sau khi lệnh làm mới (lỗi) chen vào vẫn được giữ, lượt hỏi sau không phải đọc lại', async () => {
+    const { app: a, google } = setup({
+      tabs: { job: [JOB_HEADER, jobRow('26001')] },
+      jobs: { refresh: { secret: 'khoa-lam-moi-du-dai' } },
+    });
+    let release!: () => void;
+    google.state.hold.push({ match: /values/, until: new Promise<void>((r) => (release = r)) });
+    const first = list(a).then((r) => r);
+    await sleep(150); // lượt đọc đầu đã chụp Sheet và đang bị giữ, chưa có bản nào
+    google.state.hold.length = 0;
+    google.state.failNext.push({ match: /GET \/v4\/spreadsheets\/.*values/, status: 500 });
+    await request(a).post('/api/jobs/refresh').set('x-refresh-secret', 'khoa-lam-moi-du-dai').expect(502);
+    release();
+    const res = await first;
+    expect(res.status).toBe(200);
+    expect(await ids(a)).toEqual(['26001']);
+    expect(jobReads(google)).toBe(2);
   });
 });
 

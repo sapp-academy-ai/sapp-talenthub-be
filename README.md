@@ -94,18 +94,21 @@ Hợp đồng đầy đủ (từng trường, kiểu, ví dụ): [kb/decisions/2
 Cùng một mã ở cả hai nguồn: dùng tin TalentHub. Mã tin chỉ gồm `A-Za-z0-9_-`.
 
 **Bộ nhớ đệm.** Nhiều lượt hỏi cùng lúc chỉ đọc Google một lần. Bản tin tuổi dưới `JOBS_CACHE_SECONDS` (mặc định 60) dùng
-thẳng; từ đó tới dưới `JOBS_CACHE_MAX_AGE_SECONDS` (mặc định 120, hay gấp đôi `JOBS_CACHE_SECONDS` nếu đó là mức lớn hơn)
-vẫn được trả ngay trong lúc BE đọc lại ở nền; từ tuổi tối đa trở đi, lượt hỏi kế tiếp chờ đọc lại tối đa
+thẳng; từ đó tới dưới `JOBS_CACHE_MAX_AGE_SECONDS` (mặc định 120; `JOBS_CACHE_SECONDS` lớn hơn mức này, như `.env` cũ đặt 300, bị kẹp xuống
+bằng nó và BE ghi một cảnh báo khi khởi động) vẫn được trả ngay trong lúc BE đọc lại ở nền; từ tuổi tối đa trở đi, lượt hỏi kế tiếp chờ đọc lại tối đa
 `JOBS_REFRESH_WAIT_SECONDS` (mặc định 5) rồi trả bản mới, hoặc bản tốt gần nhất nếu Google chậm hay lỗi. JD tin đọc lại
-mỗi `JOBS_CACHE_SECONDS`; JD đọc lỗi cũng được nhớ một chu kỳ. Tin hết hạn biến khỏi danh sách đúng 0h giờ VN, tin tới
+mỗi `max(JOBS_CACHE_SECONDS, 300 giây)`; JD đọc lỗi cũng được nhớ một chu kỳ. Tin hết hạn biến khỏi danh sách đúng 0h giờ VN, tin tới
 ngày mở hiện đúng 0h giờ VN, không chờ làm mới. Khi công tắc chặn tắt, lượt nộp hồ sơ chờ danh sách tin tối đa 3 giây rồi
 nhận với tên form.
 
 **Lệnh làm mới (`POST /api/jobs/refresh`).** Để tin vừa đóng biến ngay, nơi đóng tin (Apps Script của TalentHub) gọi
 lệnh này với header `x-refresh-secret: <JOBS_REFRESH_SECRET>`. Chỉ có khi `JOBS_REFRESH_SECRET` có giá trị; để trống thì
 đường này trả `404` như đường không có. Khoá sai hay thiếu: `401`, BE không đọc Google. Khoá đúng: BE bỏ bản đang giữ,
-đọc lại Google và trả `200 { "ok": true }`. Nhiều lệnh cùng lúc dùng chung một lần đọc; sau mỗi lần đọc, lệnh tới trong
-`JOBS_REFRESH_MIN_INTERVAL_SECONDS` (mặc định 10) nhận `429` kèm `Retry-After`. Google lỗi: `502 UPSTREAM_FAILED` cho
+đọc lại Google và trả `200 { "ok": true }`. Lệnh tới lúc BE đang đọc chờ một lượt đọc nối đuôi dùng chung (lượt đang chạy có thể đã chụp Sheet
+trước thay đổi), nên một cụm lệnh đọc Google tối đa hai lần; sau đó, lệnh tới trong `JOBS_REFRESH_MIN_INTERVAL_SECONDS`
+(mặc định 10) nhận `429` kèm `Retry-After`, và BE tự đọc một lượt khi hết khoảng nghỉ (nhiều lệnh 429 chỉ một lượt) nên
+không ai phải gọi lại. `JOBS_REFRESH_SECRET` phải từ 16 ký tự; `JOBS_FE_REVALIDATE_URL` phải là https (http chỉ nhận
+`localhost` / `127.0.0.1`), không thì BE không khởi động. Google lỗi: `502 UPSTREAM_FAILED` cho
 lệnh đó, các lượt hỏi khác vẫn nhận bản cũ. Đường này không trả header CORS (chỉ dành cho máy chủ gọi máy chủ).
 Khi cả `JOBS_FE_REVALIDATE_URL` và `JOBS_FE_REVALIDATE_SECRET` có giá trị, sau mỗi lần đọc thật BE gọi `POST` địa chỉ đó
 (khoá trong header `x-revalidate-secret`, chờ tối đa 3 giây); FE lỗi hay chậm chỉ ghi cảnh báo, lệnh của BE vẫn `200`.

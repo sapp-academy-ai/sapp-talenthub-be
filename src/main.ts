@@ -8,7 +8,7 @@ import { jobCatalog } from './jobs/catalog.js';
 import { sheets } from './google/sheets.js';
 import { logger } from './logger.js';
 
-const config = loadConfig();
+const config = loadConfig(process.env, (message) => logger.warn('config_adjusted', { detail: message }));
 
 const google = googleClient({
   clientId: config.GOOGLE_OAUTH_CLIENT_ID,

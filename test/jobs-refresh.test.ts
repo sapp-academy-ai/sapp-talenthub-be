@@ -100,7 +100,7 @@ describe('POST /api/jobs/refresh', () => {
     expect(google.state.requests).toHaveLength(0);
   });
 
-  it('AC3: 20 lệnh cùng lúc → một lần đọc Google, cả 20 đều 200', async () => {
+  it('AC3: 20 lệnh cùng lúc → hai lần đọc Google (lượt đang chạy + một lượt nối đuôi dùng chung), cả 20 đều 200', async () => {
     const { app: a, google } = setup({ tabs: openTab(), jobs: { refresh: { secret: SECRET } } });
     let release!: () => void;
     google.state.hold.push({ match: /values/, until: new Promise<void>((r) => (release = r)) });
@@ -109,7 +109,7 @@ describe('POST /api/jobs/refresh', () => {
     release();
     const results = await Promise.all(calls);
     expect(results.map((r) => r.status)).toEqual(Array(20).fill(200));
-    expect(jobReads(google)).toBe(1);
+    expect(jobReads(google)).toBe(2);
   });
 
   it('AC3: lệnh sát nhau trong khoảng nghỉ → 429 kèm retry-after, không đọc Google; hết khoảng nghỉ đọc lại', async () => {
@@ -154,7 +154,7 @@ describe('POST /api/jobs/refresh', () => {
     expect(called).toBe(0);
   });
 
-  it('AC4: 20 lệnh cùng lúc chỉ gọi FE một lần', async () => {
+  it('AC4: 20 lệnh cùng lúc gọi FE hai lần (mỗi lần đọc thật một lần), không phải 20', async () => {
     let called = 0;
     const fakeFetch: typeof fetch = async () => (called++, new Response('{}'));
     const { app: a, google } = setup({
@@ -167,7 +167,7 @@ describe('POST /api/jobs/refresh', () => {
     await sleep(150);
     release();
     expect((await Promise.all(calls)).map((r) => r.status)).toEqual(Array(20).fill(200));
-    expect(called).toBe(1);
+    expect(called).toBe(2);
   });
 
   const FE_FAILURES: [string, typeof fetch, number?][] = [
@@ -232,6 +232,72 @@ describe('POST /api/jobs/refresh', () => {
     release();
     await sleep(30);
     expect(await ids(a)).toEqual(['26002']);
+  });
+
+  const live = () => {
+    const t0 = Date.now();
+    return () => new Date(JOBS_NOW.getTime() + Date.now() - t0);
+  };
+  const three = () => ({ job: [JOB_HEADER, jobRow('26001'), jobRow('26002'), jobRow('26003')], nhat_ky: [['thoi_diem']] });
+
+  it('D2: lệnh tới khi lượt đọc trước đang chạy (đã chụp Sheet cũ) chờ một lượt đọc nối đuôi → tin đóng giữa chừng cũng biến', async () => {
+    const { app: a, google } = setup({ tabs: three(), jobs: { refresh: { secret: SECRET } } });
+    let release!: () => void;
+    google.state.hold.push({ match: /values/, until: new Promise<void>((r) => (release = r)) });
+    google.state.tabs.get('job')![1]![2] = 'Đóng'; // tin A (26001) đóng trước lệnh #1
+    const first = refresh(a, SECRET).then((r) => r);
+    await sleep(150); // lệnh #1 đã chụp Sheet và đang bị giữ
+    google.state.tabs.get('job')![2]![2] = 'Đóng'; // tin B (26002) đóng sau khi lượt đọc #1 đã chụp
+    google.state.hold.length = 0;
+    const second = refresh(a, SECRET).then((r) => r);
+    await sleep(50);
+    release();
+    expect((await Promise.all([first, second])).map((r) => r.status)).toEqual([200, 200]);
+    expect(jobReads(google)).toBe(2);
+    expect(await ids(a)).toEqual(['26003']);
+  });
+
+  it('D2: lệnh bị 429 trong khoảng nghỉ tự đọc lại đúng một lần khi hết khoảng nghỉ (nhiều 429 chỉ một lượt), gọi FE, không cần ai gọi lại', async () => {
+    let feCalls = 0;
+    const fakeFetch: typeof fetch = async () => (feCalls++, new Response('{}'));
+    const { app: a, google } = setup({
+      tabs: three(),
+      jobs: { now: live(), refresh: { secret: SECRET, minIntervalMs: 300, feUrl: 'https://fe.example/x', feSecret: 'fe', fetch: fakeFetch } },
+    });
+    await refresh(a, SECRET).expect(200);
+    google.state.tabs.get('job')![2]![2] = 'Đóng';
+    for (let i = 0; i < 4; i++) await refresh(a, SECRET).expect(429);
+    expect(jobReads(google)).toBe(1);
+    expect(await ids(a)).toEqual(['26001', '26002', '26003']); // chưa hết khoảng nghỉ: chưa đọc lại
+    await sleep(600);
+    expect(jobReads(google)).toBe(2);
+    expect(feCalls).toBe(2);
+    expect(await ids(a)).toEqual(['26001', '26003']);
+  });
+
+  it('D2: lượt đọc đặt lịch sau 429 mà Google lỗi → không ném lỗi ra ngoài, vẫn giữ bản cũ và lệnh sau hết khoảng nghỉ chạy bình thường', async () => {
+    const { app: a, google } = setup({ tabs: three(), jobs: { now: live(), refresh: { secret: SECRET, minIntervalMs: 300 } } });
+    await refresh(a, SECRET).expect(200);
+    await refresh(a, SECRET).expect(429);
+    google.state.failNext.push({ match: /GET \/v4\/spreadsheets\/.*values/, status: 500 });
+    await sleep(600);
+    expect(jobReads(google)).toBe(2);
+    expect(await ids(a)).toEqual(['26001', '26002', '26003']);
+    await sleep(350); // lượt hẹn vừa đọc (lỗi) cũng tính khoảng nghỉ
+    await refresh(a, SECRET).expect(200);
+    expect(jobReads(google)).toBe(3);
+  });
+
+  it.each(['/api/jobs/refresh/', '/API/jobs/refresh', '/api/JOBS/Refresh/'])('D3: %s cũng không bao giờ có access-control-allow-origin (OPTIONS và POST)', async (path) => {
+    const { app: a } = setup({ tabs: openTab(), corsOrigins: ['https://careers.example.com'], jobs: { refresh: { secret: SECRET } } });
+    const pre = await request(a)
+      .options(path)
+      .set('Origin', 'https://careers.example.com')
+      .set('Access-Control-Request-Method', 'POST')
+      .set('Access-Control-Request-Headers', 'x-refresh-secret');
+    expect(pre.headers['access-control-allow-origin']).toBeUndefined();
+    const res = await request(a).post(path).set('x-refresh-secret', SECRET).set('Origin', 'https://careers.example.com').expect(200);
+    expect(res.headers['access-control-allow-origin']).toBeUndefined();
   });
 
   it('risk 10: câu trả lời và log của lệnh làm mới không chứa nội dung tin hay dữ liệu ứng viên', async () => {

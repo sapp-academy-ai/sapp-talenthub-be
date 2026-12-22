@@ -22,7 +22,7 @@ export type RefreshOutcome = { kind: 'done' } | { kind: 'too_soon'; retryAfterSe
 export interface JobsRefresher {
   /** Khoá gửi lên có đúng không (so sánh thời gian không đổi). */
   authorized(given: string | undefined): boolean;
-  /** Làm mới thật, gộp lệnh cùng lúc và giữ khoảng nghỉ; Google lỗi thì ném UPSTREAM_FAILED. */
+  /** Làm mới thật, gộp lệnh cùng lúc vào một lượt nối đuôi và giữ khoảng nghỉ; Google lỗi thì ném UPSTREAM_FAILED. */
   run(): Promise<RefreshOutcome>;
 }
 
@@ -36,14 +36,17 @@ function sameSecret(given: string | undefined, expected: string): boolean {
 }
 
 /**
- * Lệnh làm mới danh sách tin: một lượt đọc Google tại một thời điểm (lệnh tới lúc đang đọc dùng chung kết quả), và sau
- * mỗi lượt đọc có khoảng nghỉ tối thiểu để gọi dồn dập không đốt hạn mức Google. Đọc xong thì báo FE làm mới (nếu có
- * cấu hình); FE lỗi chỉ ghi cảnh báo, không làm lệnh lỗi.
+ * Lệnh làm mới danh sách tin: một lượt đọc Google tại một thời điểm. Lệnh tới lúc đang đọc chờ một lượt nối đuôi chung
+ * (một cụm lệnh tốn tối đa hai lượt đọc), vì lượt đang chạy có thể đã chụp Sheet trước thay đổi của lệnh đó. Sau mỗi
+ * lượt có khoảng nghỉ tối thiểu; lệnh tới trong khoảng nghỉ nhận 429 và được hẹn một lượt đọc khi hết khoảng nghỉ, để
+ * không ai phải gọi lại. Đọc xong thì báo FE làm mới (nếu có cấu hình); FE lỗi chỉ ghi cảnh báo, không làm lệnh lỗi.
  */
 export function jobsRefresher(catalog: JobCatalog, options: JobsRefreshOptions, logger: Logger): JobsRefresher {
   const now = options.now ?? (() => new Date());
   const send = options.fetch ?? fetch;
   let inflight: Promise<void> | undefined;
+  let trailing: Promise<void> | undefined;
+  let timer: NodeJS.Timeout | undefined;
   let lastReadAt: number | undefined;
 
   async function notifyFrontend(): Promise<void> {
@@ -74,23 +77,60 @@ export function jobsRefresher(catalog: JobCatalog, options: JobsRefreshOptions, 
     await notifyFrontend();
   }
 
+  /** Bắt đầu một lượt đọc thật ngay. */
+  function start(): Promise<void> {
+    const running: Promise<void> = readAndNotify().finally(() => {
+      if (inflight === running) inflight = undefined;
+    });
+    inflight = running;
+    return running;
+  }
+
+  /**
+   * Yêu cầu một lượt đọc mà Sheet được chụp SAU lúc gọi. Không có lượt nào đang chạy: bắt đầu ngay. Đang có một lượt: nó có
+   * thể đã chụp Sheet trước khi thay đổi của người gọi, nên chờ nó xong rồi đọc thêm đúng MỘT lượt nối đuôi; mọi người tới
+   * trong lúc lượt đang chạy dùng chung lượt nối đuôi đó. Lỗi của lượt trước không lan sang lượt nối đuôi.
+   */
+  function readAfterNow(): Promise<void> {
+    if (!inflight) return start();
+    if (!trailing) {
+      const previous = inflight;
+      const next: Promise<void> = previous
+        .then(
+          () => undefined,
+          () => undefined,
+        )
+        .then(() => {
+          if (trailing === next) trailing = undefined;
+          return start();
+        });
+      trailing = next;
+    }
+    return trailing;
+  }
+
+  /** Lệnh bị 429 vẫn phải có hiệu lực: hết khoảng nghỉ tự đọc một lượt (nhiều lệnh 429 gộp một lịch). Timer không giữ tiến trình sống. */
+  function scheduleTrailingRead(waitMs: number): void {
+    if (timer) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      readAfterNow().catch(() => undefined); // lỗi đã được ghi log ở catalog; không có ai chờ để nhận
+    }, waitMs);
+    timer.unref();
+  }
+
   return {
     authorized: (given) => sameSecret(given, options.secret),
 
     async run() {
-      if (inflight) {
-        await inflight;
-        return { kind: 'done' };
-      }
-      if (lastReadAt !== undefined) {
+      if (!inflight && !trailing && lastReadAt !== undefined) {
         const waitMs = options.minIntervalMs - (now().getTime() - lastReadAt);
-        if (waitMs > 0) return { kind: 'too_soon', retryAfterSeconds: Math.ceil(waitMs / 1000) };
+        if (waitMs > 0) {
+          scheduleTrailingRead(waitMs);
+          return { kind: 'too_soon', retryAfterSeconds: Math.ceil(waitMs / 1000) };
+        }
       }
-      const running = readAndNotify().finally(() => {
-        inflight = undefined;
-      });
-      inflight = running;
-      await running;
+      await readAfterNow();
       return { kind: 'done' };
     },
   };

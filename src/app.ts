@@ -5,7 +5,7 @@ import { applicationsRouter, type ApplicationsRouterOptions } from './applicatio
 import { AppError, ERRORS } from './errors.js';
 import type { JobCatalog } from './jobs/catalog.js';
 import { jobsRefresher, type JobsRefreshOptions } from './jobs/refresh.js';
-import { jobsRouter } from './jobs/router.js';
+import { jobsRefreshRouter, jobsRouter } from './jobs/router.js';
 import type { Logger } from './logger.js';
 
 export interface AppOptions extends ApplicationsRouterOptions {
@@ -17,8 +17,6 @@ export interface AppOptions extends ApplicationsRouterOptions {
   /** Lệnh làm mới POST /api/jobs/refresh; không có hay khoá trống thì không mở đường này. */
   jobsRefresh?: JobsRefreshOptions;
 }
-
-const REFRESH_PATH = '/api/jobs/refresh';
 
 /** Đổi lỗi của multer (file quá lớn, quá nhiều trường…) sang mã lỗi của BE. */
 function fromMulter(err: multer.MulterError): AppError {
@@ -52,8 +50,11 @@ export function createApp(options: AppOptions): express.Express {
     methods: ['POST', 'GET', 'OPTIONS'],
     maxAge: 600,
   });
-  // Lệnh làm mới chỉ cho máy chủ gọi máy chủ: không bao giờ trả header CORS, kể cả với origin được phép.
-  app.use((req, res, next) => (req.path === REFRESH_PATH ? next() : publicCors(req, res, next)));
+  // Lệnh làm mới chỉ cho máy chủ gọi máy chủ: gắn trước CORS để không bao giờ có header CORS, kể cả với origin được phép.
+  if (options.jobs && options.jobsRefresh?.secret) {
+    app.use(jobsRefreshRouter(jobsRefresher(options.jobs, options.jobsRefresh, options.logger)));
+  }
+  app.use(publicCors);
 
   app.get('/healthz', (_req, res) => {
     res.json({ ok: true });
@@ -61,8 +62,7 @@ export function createApp(options: AppOptions): express.Express {
 
   app.use(applicationsRouter(options));
   if (options.jobs) {
-    const refresher = options.jobsRefresh?.secret ? jobsRefresher(options.jobs, options.jobsRefresh, options.logger) : undefined;
-    app.use(jobsRouter(options.jobs, refresher));
+    app.use(jobsRouter(options.jobs));
   }
 
   app.use((_req, _res, next) => next(new AppError('NOT_FOUND')));

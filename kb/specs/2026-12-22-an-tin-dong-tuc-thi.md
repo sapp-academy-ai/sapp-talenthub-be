@@ -21,12 +21,14 @@ kb/decisions/2026-12-21-sync-base-o-talenthub.md (thêm cột `trang_thai` tuỳ
 ## Ràng buộc
 
 - Lệnh làm mới chỉ chạy khi `JOBS_REFRESH_SECRET` có giá trị; để trống (mặc định) thì lệnh không tồn tại với người gọi.
-  Khoá so sánh với thời gian không đổi, không bao giờ xuất hiện trong log hay câu trả lời.
+  Khoá so sánh với thời gian không đổi, không bao giờ xuất hiện trong log hay câu trả lời. Khoá từ 16 ký tự trở lên (ngắn
+  hơn: BE không khởi động); `JOBS_FE_REVALIDATE_URL` là https (http chỉ nhận localhost, 127.0.0.1).
 - Lệnh làm mới không đốt hạn mức Google: gọi dồn dập chỉ gây tối đa một lần đọc Google tại một thời điểm và có khoảng nghỉ
-  tối thiểu giữa hai lần đọc thật.
+  tối thiểu giữa hai lần đọc thật (cụm lệnh dồn dập tốn tối đa hai lần đọc, xem tiêu chí 3).
 - Gọi FE làm mới thất bại (lỗi, chậm, chưa cấu hình) không làm lệnh của BE lỗi 5xx và không chặn quá vài giây.
 - Giữ bảo đảm cũ: Google chậm hay sập không làm treo trang hay lượt nộp hồ sơ; có bản tốt gần nhất thì dùng nó.
-- Tương thích: mọi biến môi trường mới có mặc định, `.env` đang chạy không phải sửa; dạng trả về của `GET /api/jobs`,
+- Tương thích: mọi biến môi trường mới có mặc định, `.env` đang chạy (kể cả đặt `JOBS_CACHE_SECONDS=300`) không phải sửa
+  và không làm BE hỏng khi khởi động; dạng trả về của `GET /api/jobs`,
   `GET /api/jobs/:id`, `POST /api/applications` giữ nguyên; tab `tin_base` không có cột `trang_thai` thì hành vi như cũ.
 - BE không phụ thuộc PR của repo khác: thiếu Apps Script hay FE mới, tin đóng vẫn biến theo khoảng làm mới ngắn.
 - Ngày tính theo giờ Việt Nam.
@@ -37,9 +39,11 @@ kb/decisions/2026-12-21-sync-base-o-talenthub.md (thêm cột `trang_thai` tuỳ
    và trả 200 `{ok:true}`; lượt hỏi danh sách, chi tiết và nộp hồ sơ ngay sau đó không còn tin vừa đổi sang "Đóng". → Expected 1
 2. Khi khoá thiếu hoặc sai, thì trả 401 và BE không đọc Google; khi `JOBS_REFRESH_SECRET` trống, thì đường này trả 404 như
    đường không có, kể cả khi gửi khoá. → Expected 1
-3. Khi lệnh làm mới bị gọi nhiều lần liền nhau (cùng lúc hay sát nhau), thì Google chỉ bị đọc tối đa một lần cho cả loạt
-   trong khoảng nghỉ `JOBS_REFRESH_MIN_INTERVAL_SECONDS` (mặc định 10); các lần bị gộp vẫn nhận 200, lần quá dồn dập
-   nhận 429 kèm `retry-after`, không lần nào là 500. → Expected 1
+3. Khi lệnh làm mới bị gọi nhiều lần liền nhau, thì lệnh tới lúc đang có một lượt đọc chạy chờ đúng một lượt đọc nối đuôi
+   bắt đầu sau khi lượt kia xong (mọi lệnh tới trong lúc đó dùng chung lượt nối đuôi) và nhận 200, nên thay đổi xảy ra giữa
+   chừng không bị bỏ sót: một cụm lệnh đọc Google tối đa hai lần. Lệnh tới trong khoảng nghỉ
+   `JOBS_REFRESH_MIN_INTERVAL_SECONDS` (mặc định 10) sau lượt đọc nhận 429 kèm `retry-after`, không lần nào là 500, và BE
+   hẹn một lượt đọc khi hết khoảng nghỉ (nhiều 429 chỉ một lượt; xong thì gọi FE như tiêu chí 4) để không ai phải gọi lại. → Expected 1
 4. Khi đã cấu hình `JOBS_FE_REVALIDATE_URL` và `JOBS_FE_REVALIDATE_SECRET`, thì sau khi làm mới xong BE gọi URL đó một
    lần (khoá gửi trong header, không trong URL) với thời hạn chờ ngắn; khi FE lỗi, chậm hay trả không phải 2xx, thì lệnh
    của BE vẫn 200 và log cảnh báo. Khi hai biến này trống (mặc định), thì BE bỏ qua bước này. → Expected 1
@@ -47,7 +51,9 @@ kb/decisions/2026-12-21-sync-base-o-talenthub.md (thêm cột `trang_thai` tuỳ
    khác vẫn nhận bản cũ như trước. → Expected 1 (giữ bảo đảm cũ)
 6. Khi không có lệnh làm mới (Apps Script chưa nối, HR sửa tay Sheet), thì tin đóng biến khỏi mọi câu trả lời của BE trong
    `JOBS_CACHE_SECONDS` (mặc định đổi từ 300 xuống 60) cộng một lần đọc, và tuyệt đối không quá `JOBS_CACHE_MAX_AGE_SECONDS`
-   (mặc định 120). Cách hai việc đi chung: bản tin tuổi dưới 60 giây dùng thẳng; tuổi từ 60 đến 120 giây vẫn trả ngay bản
+   (mặc định 120, không phụ thuộc `JOBS_CACHE_SECONDS`). `JOBS_CACHE_SECONDS` lớn hơn tuổi tối đa (vd. `.env` cũ đặt 300)
+   không làm BE hỏng: bị kẹp xuống bằng tuổi tối đa và log một cảnh báo nêu cả hai giá trị. JD (file Drive) vẫn đọc lại
+   không thường hơn mỗi 300 giây, không bị rút ngắn theo. Cách hai việc đi chung: bản tin tuổi dưới 60 giây dùng thẳng; tuổi từ 60 đến 120 giây vẫn trả ngay bản
    cũ và đọc lại ở nền (như hôm nay); tuổi quá 120 giây thì lượt hỏi kế tiếp chờ lượt đọc lại, tối đa
    `JOBS_REFRESH_WAIT_SECONDS` (mặc định 5), hết hạn chờ vẫn trả bản tốt gần nhất. → Expected 2
 7. Khi Google chậm hơn hạn chờ ở tiêu chí 6 hay lỗi, thì danh sách, chi tiết và nộp hồ sơ vẫn trả trong hạn chờ đó với bản
@@ -64,7 +70,9 @@ kb/decisions/2026-12-21-sync-base-o-talenthub.md (thêm cột `trang_thai` tuỳ
 1. Khoá rỗng, thiếu header, sai một ký tự, sai độ dài, rất dài, ký tự lạ: luôn 401 (hoặc 404 khi tắt), không so sánh lộ
    thời gian, khoá không xuất hiện trong log.
 2. Lệnh làm mới khi `JOBS_REFRESH_SECRET` trống: 404 và không đọc Google; kể cả gửi header khoá.
-3. 20 lệnh cùng lúc rồi nối tiếp: số lần đọc Google theo đúng tiêu chí 3, không 500.
+3. 20 lệnh cùng lúc rồi nối tiếp: số lần đọc Google theo đúng tiêu chí 3, không 500; thay đổi xảy ra khi lượt đọc trước đang
+   chạy vẫn hiện sau đó; lệnh 429 tự được đọc lại khi hết khoảng nghỉ; đường làm mới không có header CORS dù viết hoa/thường
+   hay có dấu / cuối.
 4. FE revalidate trả 500, treo quá hạn, URL sai: lệnh BE vẫn 200, log có cảnh báo, không treo quá hạn chờ.
 5. Bản đệm tuổi 59, 61, 119, 121 giây (đồng hồ giả): đúng nhánh dùng thẳng / trả cũ và đọc nền / chờ đọc lại.
 6. Google treo khi bản tuổi >120 giây: chờ tối đa `JOBS_REFRESH_WAIT_SECONDS` rồi trả bản cũ; Google sập sau khi đã có bản: không 500.
