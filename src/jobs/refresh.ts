@@ -6,7 +6,7 @@ import type { JobCatalog } from './catalog.js';
 export interface JobsRefreshOptions {
   /** Khoá của lệnh làm mới (header x-refresh-secret); trống = lệnh không tồn tại. */
   secret: string;
-  /** Khoảng nghỉ tối thiểu giữa hai lần đọc Google thật; gọi sớm hơn nhận 429. */
+  /** Khoảng nghỉ tối thiểu giữa hai lần đọc Google thật; gọi sớm hơn được hẹn một lượt đọc chung và nhận 202. */
   minIntervalMs: number;
   /** FE nhận yêu cầu làm mới sau khi BE làm mới xong; trống một trong hai (địa chỉ, khoá) = bỏ qua bước này. */
   feUrl: string;
@@ -17,12 +17,12 @@ export interface JobsRefreshOptions {
   now?: () => Date;
 }
 
-export type RefreshOutcome = { kind: 'done' } | { kind: 'too_soon'; retryAfterSeconds: number };
+export type RefreshOutcome = { kind: 'done' } | { kind: 'accepted' };
 
 export interface JobsRefresher {
   /** Khoá gửi lên có đúng không (so sánh thời gian không đổi). */
   authorized(given: string | undefined): boolean;
-  /** Làm mới thật, gộp lệnh cùng lúc vào một lượt nối đuôi và giữ khoảng nghỉ; Google lỗi thì ném UPSTREAM_FAILED. */
+  /** Đọc ngay khi được (done; Google lỗi thì ném UPSTREAM_FAILED); không thì hẹn MỘT lượt đọc chung và trả accepted ngay, không chờ. */
   run(): Promise<RefreshOutcome>;
 }
 
@@ -36,17 +36,17 @@ function sameSecret(given: string | undefined, expected: string): boolean {
 }
 
 /**
- * Lệnh làm mới danh sách tin: một lượt đọc Google tại một thời điểm. Lệnh tới lúc đang đọc chờ một lượt nối đuôi chung,
- * vì lượt đang chạy có thể đã chụp Sheet trước thay đổi của lệnh đó. Mọi lượt đọc thật bắt đầu cách lúc lượt trước KẾT THÚC
- * ít nhất `minIntervalMs` (lượt nối đuôi chờ hết khoảng nghỉ rồi mới đọc, người gọi chờ nó và nhận 200); lệnh tới lúc rảnh
- * mà còn trong khoảng nghỉ nhận 429 và được hẹn một lượt đọc khi hết khoảng nghỉ, để không ai phải gọi lại. Đọc xong thì báo FE làm mới (nếu có cấu hình); FE lỗi chỉ ghi cảnh báo, không làm lệnh lỗi.
+ * Lệnh làm mới danh sách tin: một lượt đọc Google tại một thời điểm, mọi lượt bắt đầu cách lúc lượt trước KẾT THÚC ít nhất
+ * `minIntervalMs`. Lệnh tới lúc rảnh (không đọc, không hẹn, đã qua khoảng nghỉ) đọc ngay và nhận done/lỗi. Mọi lệnh khác
+ * (đang đọc, còn trong khoảng nghỉ, hoặc đã có lượt hẹn) dùng chung MỘT lượt hẹn bắt đầu sau khi lượt đang chạy xong và hết
+ * khoảng nghỉ, và nhận accepted ngay, không chờ: lượt hẹn bắt đầu sau lệnh nên không mất thay đổi. Lượt hẹn lỗi chỉ ghi
+ * cảnh báo, vẫn tính khoảng nghỉ. Đọc xong thì báo FE làm mới (nếu có cấu hình); FE lỗi chỉ ghi cảnh báo.
  */
 export function jobsRefresher(catalog: JobCatalog, options: JobsRefreshOptions, logger: Logger): JobsRefresher {
   const now = options.now ?? (() => new Date());
   const send = options.fetch ?? fetch;
   let inflight: Promise<void> | undefined;
-  let scheduled: Promise<void> | undefined;
-  let wake: (() => void) | undefined;
+  let scheduled = false;
   let lastReadAt: number | undefined;
 
   async function notifyFrontend(): Promise<void> {
@@ -93,58 +93,44 @@ export function jobsRefresher(catalog: JobCatalog, options: JobsRefreshOptions, 
   }
 
   /**
-   * Yêu cầu một lượt đọc mà Sheet được chụp SAU lúc gọi, không bao giờ bắt đầu sớm hơn khoảng nghỉ. Chỉ có một lượt hẹn tại
-   * một thời điểm; mọi người gọi trong lúc nó chưa bắt đầu dùng chung nó. Lượt hẹn chờ lượt đang chạy (nếu có, vì nó có thể
-   * đã chụp Sheet trước thay đổi của người gọi) xong, rồi chờ hết khoảng nghỉ, rồi mới đọc. Lỗi của lượt trước không lan sang.
+   * Bảo đảm có đúng một lượt hẹn: nó chờ lượt đang chạy (đã chụp Sheet trước thay đổi của người gọi) xong, rồi chờ hết khoảng
+   * nghỉ, rồi mới đọc. Không ai chờ nó; lỗi chỉ ghi cảnh báo.
    */
-  function schedule(): Promise<void> {
-    if (scheduled) return scheduled;
-    const next: Promise<void> = (async () => {
-      await null; // luôn bất đồng bộ, để `scheduled = next` bên dưới chạy trước khi thân hàm xoá nó
-      if (inflight) await inflight.catch(() => undefined);
-      const waitMs = msUntilAllowed();
-      if (waitMs > 0) {
+  function ensureScheduled(): void {
+    if (scheduled) return;
+    scheduled = true;
+    void (async () => {
+      await null;
+      for (;;) {
+        if (inflight) {
+          await inflight.catch(() => undefined);
+          continue;
+        }
+        const waitMs = msUntilAllowed();
+        if (waitMs <= 0) break;
         await new Promise<void>((resolve) => {
-          const t = setTimeout(resolve, waitMs);
-          t.unref(); // timer không giữ tiến trình sống
-          wake = () => {
-            clearTimeout(t);
-            resolve();
-          };
+          setTimeout(resolve, waitMs).unref(); // timer không giữ tiến trình sống
         });
       }
-      wake = undefined;
-      scheduled = undefined;
-      return start();
+      scheduled = false; // từ đây lệnh mới được hẹn lượt kế (lượt này đã chốt thời điểm đọc)
+      try {
+        await start();
+      } catch (err) {
+        logger.warn('jobs_refresh_scheduled_failed', { reason: err instanceof Error ? err.name : 'unknown' });
+      }
     })();
-    scheduled = next;
-    return next;
   }
 
   return {
     authorized: (given) => sameSecret(given, options.secret),
 
     async run() {
-      if (inflight) {
-        // Lượt đang chạy có thể đã chụp Sheet trước thay đổi của lệnh này: chờ lượt hẹn kế tiếp (tối đa phần còn lại của
-        // lượt đang chạy + khoảng nghỉ + một lượt đọc).
-        await schedule();
+      if (!inflight && !scheduled && msUntilAllowed() === 0) {
+        await start();
         return { kind: 'done' };
       }
-      const waitMs = msUntilAllowed();
-      if (scheduled) {
-        if (waitMs > 0) return { kind: 'too_soon', retryAfterSeconds: Math.ceil(waitMs / 1000) }; // lượt hẹn sẽ phủ lệnh này
-        wake?.(); // khoảng nghỉ vừa hết, timer chưa kịp nổ: lệnh gọi lại gộp vào đúng lượt đó, không đọc thêm lượt nữa
-        await scheduled;
-        return { kind: 'done' };
-      }
-      if (waitMs > 0) {
-        // Lệnh bị 429 vẫn phải có hiệu lực: hẹn một lượt đọc khi hết khoảng nghỉ (nhiều lệnh 429 dùng chung một lượt).
-        schedule().catch(() => undefined); // lỗi đã ghi log ở catalog; không có ai chờ để nhận
-        return { kind: 'too_soon', retryAfterSeconds: Math.ceil(waitMs / 1000) };
-      }
-      await start();
-      return { kind: 'done' };
+      ensureScheduled();
+      return { kind: 'accepted' };
     },
   };
 }

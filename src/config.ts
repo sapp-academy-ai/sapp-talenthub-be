@@ -74,7 +74,7 @@ const schema = z
       .trim()
       .default('')
       .refine((v) => v === '' || v.length >= 16, 'JOBS_REFRESH_SECRET cần ít nhất 16 ký tự (hoặc để trống để tắt lệnh làm mới).'),
-    /** Khoảng nghỉ tối thiểu (giây) giữa hai lần đọc Google thật theo lệnh làm mới; gọi sớm hơn nhận 429. */
+    /** Khoảng nghỉ tối thiểu (giây) giữa hai lần đọc Google thật theo lệnh làm mới; gọi sớm hơn được hẹn một lượt đọc chung (trả 202). */
     JOBS_REFRESH_MIN_INTERVAL_SECONDS: z.coerce.number().int().min(1).max(3600).default(10),
     /** Địa chỉ FE nhận yêu cầu làm mới sau khi BE làm mới xong (POST, khoá trong header). Để trống = bỏ qua bước này. */
     JOBS_FE_REVALIDATE_URL: z

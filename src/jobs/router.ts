@@ -18,11 +18,8 @@ export function jobsRefreshRouter(refresher: JobsRefresher): Router {
     res.set('cache-control', 'no-store');
     if (!refresher.authorized(req.get('x-refresh-secret'))) throw new AppError('UNAUTHORIZED', { detail: 'refresh secret' });
     const outcome = await refresher.run();
-    if (outcome.kind === 'too_soon') {
-      res.set('retry-after', String(outcome.retryAfterSeconds));
-      throw new AppError('RATE_LIMITED', { detail: 'refresh too soon' });
-    }
-    res.json({ ok: true });
+    // 202: chưa đọc được ngay, một lượt đọc chung đã được hẹn; không chờ, không retry-after.
+    res.status(outcome.kind === 'accepted' ? 202 : 200).json({ ok: true });
   });
   return router;
 }

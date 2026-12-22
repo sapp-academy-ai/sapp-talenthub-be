@@ -67,7 +67,6 @@ Trả về:
 | `CV_INVALID_TYPE` | 415 | sai đuôi, hoặc nội dung không phải PDF/DOC/DOCX |
 | `CV_TOO_LARGE` | 413 | CV quá dung lượng |
 | `UNAUTHORIZED` | 401 | `POST /api/jobs/refresh` thiếu hoặc sai khoá |
-| `RATE_LIMITED` | 429 | `POST /api/jobs/refresh` gọi sát nhau (kèm `Retry-After`) |
 | `UPSTREAM_FAILED` | 502 | Google lỗi / quá giờ / thiếu quyền / tab thiếu cột |
 
 `message` là lời hiện được cho ứng viên. Lỗi chi tiết chỉ nằm trong log của BE.
@@ -104,11 +103,10 @@ nhận với tên form.
 **Lệnh làm mới (`POST /api/jobs/refresh`).** Để tin vừa đóng biến ngay, nơi đóng tin (Apps Script của TalentHub) gọi
 lệnh này với header `x-refresh-secret: <JOBS_REFRESH_SECRET>`. Chỉ có khi `JOBS_REFRESH_SECRET` có giá trị; để trống thì
 đường này trả `404` như đường không có. Khoá sai hay thiếu: `401`, BE không đọc Google. Khoá đúng: BE bỏ bản đang giữ,
-đọc lại Google và trả `200 { "ok": true }`. Lệnh tới lúc BE đang đọc chờ một lượt đọc nối đuôi dùng chung (lượt đang chạy có thể đã chụp Sheet
-trước thay đổi), nên một cụm lệnh đọc Google tối đa hai lần. Mọi lượt đọc thật bắt đầu cách lúc lượt trước kết thúc ít nhất
-`JOBS_REFRESH_MIN_INTERVAL_SECONDS` (mặc định 10): lượt nối đuôi chờ hết khoảng nghỉ rồi mới đọc (người gọi chờ nó, tối đa
-phần còn lại của lượt đang chạy + khoảng nghỉ + một lượt đọc, rồi nhận `200`); lệnh tới lúc rảnh mà còn trong khoảng nghỉ nhận
-`429` kèm `Retry-After`, và BE tự đọc một lượt khi hết khoảng nghỉ (nhiều lệnh 429 chỉ một lượt) nên không ai phải gọi lại. `JOBS_REFRESH_SECRET` phải từ 16 ký tự; `JOBS_FE_REVALIDATE_URL` phải là https (http chỉ nhận
+đọc lại Google và trả `200 { "ok": true }` khi BE rảnh (Google lỗi: `502`). Mọi lượt đọc thật bắt đầu cách lúc lượt trước kết thúc ít nhất
+`JOBS_REFRESH_MIN_INTERVAL_SECONDS` (mặc định 10). Lệnh tới lúc BE đang đọc, hay còn trong khoảng nghỉ, không chờ: BE hẹn MỘT lượt
+đọc chung (bắt đầu sau lượt đang chạy và hết khoảng nghỉ, nên không bỏ sót thay đổi) và trả `202 { "ok": true }` ngay, không `Retry-After`,
+không `429`. Lượt hẹn lỗi chỉ ghi cảnh báo. `JOBS_REFRESH_SECRET` phải từ 16 ký tự; `JOBS_FE_REVALIDATE_URL` phải là https (http chỉ nhận
 `localhost` / `127.0.0.1`), không thì BE không khởi động. Google lỗi: `502 UPSTREAM_FAILED` cho
 lệnh đó, các lượt hỏi khác vẫn nhận bản cũ. Đường này không trả header CORS (chỉ dành cho máy chủ gọi máy chủ).
 Khi cả `JOBS_FE_REVALIDATE_URL` và `JOBS_FE_REVALIDATE_SECRET` có giá trị, sau mỗi lần đọc thật BE gọi `POST` địa chỉ đó
