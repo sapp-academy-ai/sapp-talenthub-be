@@ -75,19 +75,16 @@ kb/decisions/2026-12-21-sync-base-o-talenthub.md (thêm cột `trang_thai` tuỳ
 
 ## Cần làm rõ
 
-1. **Giá trị `trang_thai` của Base nghĩa là đang tuyển** chưa biết (script HR chưa có). Đề xuất: nhận "Mở" và "Đang tuyển"
-   (và `open`, `active`), mọi giá trị khác ẩn; phía HR chốt rồi bổ sung vào quyết định sync Base. Lý do: ẩn nhầm ít hại
-   hơn hiện nhầm tin đã đóng, và cột này vốn tuỳ chọn.
-2. **Tin "Mở", "Công khai" nhưng `han_dang_web` trống** (đo được: tin 26004) hiện đang bị ẩn. Spec này không đổi
-   hành vi đó. Chủ việc/HR quyết: giữ ẩn (bắt TA điền hạn) hay coi trống là không có hạn. Đề xuất: giữ ẩn, vì tin không hạn
-   dễ bị bỏ quên trên web; nhắc TA điền hạn.
-3. **Header `cache-control: public, max-age=60`** của `GET /api/jobs` làm trình duyệt/CDN giữ thêm tới 60 giây sau khi BE
-   đã đổi, và lệnh làm mới không xoá được. Đề xuất: giữ nguyên (hợp đồng API; FE gọi từ máy chủ nên không ảnh hưởng), ghi
-   chú cho phía FE; nếu cần tức thì ở trình duyệt thì hạ về `max-age=0`.
-4. **Hai repo khác phải làm, BE không phụ thuộc:**
+Đã chốt hết (chủ việc duyệt spec, 2026-12-22):
+
+1. **Giá trị `trang_thai` của Base nghĩa là đang tuyển:** "Mở", "Đang tuyển", `open`, `active` (không phân biệt hoa thường,
+   bỏ khoảng trắng hai đầu); mọi giá trị khác ẩn. Phía HR khớp theo khi viết script sync.
+2. **Tin "Mở", "Công khai" nhưng `han_dang_web` trống** (tin 26004): giữ ẩn, nhắc TA điền hạn. Spec này không đổi hành vi đó.
+3. **Header `cache-control: public, max-age=60`** của `GET /api/jobs`: giữ nguyên (FE gọi từ máy chủ).
+4. **Việc ở repo khác (BE không phụ thuộc):**
    - `sapp-talenthub-demo` (Apps Script HR): sau `apiDongTin`, `apiLamMoiTin`, `apiTaoTin` gọi `POST <BE>/api/jobs/refresh`
      với header `x-refresh-secret: <khoá>`; lỗi gọi chỉ ghi log, không làm hỏng việc đóng tin; không chờ quá vài giây.
    - `sapp-careers` (FE): một đường làm mới theo yêu cầu (on-demand revalidate) nhận `POST` kèm khoá trong header, làm mới
      danh sách và trang chi tiết tin; trả 2xx khi xong. Địa chỉ đường này và khoá là `JOBS_FE_REVALIDATE_URL`,
      `JOBS_FE_REVALIDATE_SECRET` của BE.
-   Đề xuất: ghi intent bên hai repo đó trỏ về intent này, sau khi chủ việc duyệt spec.
+   - Mỗi repo ghi intent riêng trỏ về intent này.
