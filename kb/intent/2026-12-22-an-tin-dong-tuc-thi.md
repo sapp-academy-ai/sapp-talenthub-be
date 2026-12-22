@@ -2,6 +2,7 @@
 issue: 5
 description: "Web tuyển dụng chỉ hiện job đang mở tuyển: tin vừa đóng biến gần như tức thì, siết lọc ngày mở và tin Base đóng"
 type: bug
+spec: kb/specs/2026-12-22-an-tin-dong-tuc-thi.md
 focus: P1
 ---
 
