@@ -66,6 +66,8 @@ Trả về:
 | `CV_REQUIRED` | 400 | thiếu CV |
 | `CV_INVALID_TYPE` | 415 | sai đuôi, hoặc nội dung không phải PDF/DOC/DOCX |
 | `CV_TOO_LARGE` | 413 | CV quá dung lượng |
+| `UNAUTHORIZED` | 401 | `POST /api/jobs/refresh` thiếu hoặc sai khoá |
+| `RATE_LIMITED` | 429 | `POST /api/jobs/refresh` gọi sát nhau (kèm `Retry-After`) |
 | `UPSTREAM_FAILED` | 502 | Google lỗi / quá giờ / thiếu quyền / tab thiếu cột |
 
 `message` là lời hiện được cho ứng viên. Lỗi chi tiết chỉ nằm trong log của BE.
@@ -86,15 +88,27 @@ Hợp đồng đầy đủ (từng trường, kiểu, ví dụ): [kb/decisions/2
 
 | Nguồn | Điều kiện |
 |---|---|
-| TalentHub (tab `job`) | `trang_thai` = `Mở`, `che_do_hien_thi` = `Công khai`, hôm nay (giờ VN) không sau `han_dang_web`; có `ma_job`, `ten_vi_tri`, `ngay_mo`, `han_dang_web` đọc được. JD: file ở `link_jd`: Google Docs xuất thẳng; Word, PDF chuyển qua một bản Google Docs tạm (xoá ngay sau khi xuất); loại khác thì JD rỗng. Thu nhập: nguyên ô `khung_luong` |
-| Base (tab `tin_base`) | Hôm nay nằm trong `ngay_mo` … `han_nop`. Cấu trúc tab: [kb/decisions/2026-12-21-sync-base-o-talenthub.md](kb/decisions/2026-12-21-sync-base-o-talenthub.md). Tab chưa có hay sai cấu trúc: bỏ nguồn Base, tin TalentHub vẫn hiện |
+| TalentHub (tab `job`) | `trang_thai` = `Mở`, `che_do_hien_thi` = `Công khai`, hôm nay (giờ VN) từ `ngay_mo` tới hết `han_dang_web`; có `ma_job`, `ten_vi_tri`, `ngay_mo`, `han_dang_web` đọc được. JD: file ở `link_jd`: Google Docs xuất thẳng; Word, PDF chuyển qua một bản Google Docs tạm (xoá ngay sau khi xuất); loại khác thì JD rỗng. Thu nhập: nguyên ô `khung_luong` |
+| Base (tab `tin_base`) | Hôm nay nằm trong `ngay_mo` … `han_nop`. Tab có cột `trang_thai` (tuỳ chọn) thì chỉ dòng `Mở`, `Đang tuyển`, `open`, `active` (không phân biệt hoa thường, bỏ khoảng trắng thừa) hiện; ô trống hay giá trị khác thì ẩn. Cấu trúc tab: [kb/decisions/2026-12-21-sync-base-o-talenthub.md](kb/decisions/2026-12-21-sync-base-o-talenthub.md). Tab chưa có hay sai cấu trúc: bỏ nguồn Base, tin TalentHub vẫn hiện |
 
 Cùng một mã ở cả hai nguồn: dùng tin TalentHub. Mã tin chỉ gồm `A-Za-z0-9_-`.
 
-**Bộ nhớ đệm.** Tin và JD đọc lại từ Google mỗi `JOBS_CACHE_SECONDS` (mặc định 300). Nhiều lượt hỏi cùng lúc chỉ đọc
-Google một lần. Bản đệm quá hạn vẫn được trả ngay trong lúc BE đọc lại ở nền; Google lỗi thì giữ bản gần nhất. JD đọc lỗi
-cũng được nhớ một chu kỳ. Tin hết hạn biến khỏi danh sách đúng 0h giờ VN, không chờ làm mới. Khi công tắc chặn tắt, lượt
-nộp hồ sơ chờ danh sách tin tối đa 3 giây rồi nhận với tên form.
+**Bộ nhớ đệm.** Nhiều lượt hỏi cùng lúc chỉ đọc Google một lần. Bản tin tuổi dưới `JOBS_CACHE_SECONDS` (mặc định 60) dùng
+thẳng; từ đó tới dưới `JOBS_CACHE_MAX_AGE_SECONDS` (mặc định 120, hay gấp đôi `JOBS_CACHE_SECONDS` nếu đó là mức lớn hơn)
+vẫn được trả ngay trong lúc BE đọc lại ở nền; từ tuổi tối đa trở đi, lượt hỏi kế tiếp chờ đọc lại tối đa
+`JOBS_REFRESH_WAIT_SECONDS` (mặc định 5) rồi trả bản mới, hoặc bản tốt gần nhất nếu Google chậm hay lỗi. JD tin đọc lại
+mỗi `JOBS_CACHE_SECONDS`; JD đọc lỗi cũng được nhớ một chu kỳ. Tin hết hạn biến khỏi danh sách đúng 0h giờ VN, tin tới
+ngày mở hiện đúng 0h giờ VN, không chờ làm mới. Khi công tắc chặn tắt, lượt nộp hồ sơ chờ danh sách tin tối đa 3 giây rồi
+nhận với tên form.
+
+**Lệnh làm mới (`POST /api/jobs/refresh`).** Để tin vừa đóng biến ngay, nơi đóng tin (Apps Script của TalentHub) gọi
+lệnh này với header `x-refresh-secret: <JOBS_REFRESH_SECRET>`. Chỉ có khi `JOBS_REFRESH_SECRET` có giá trị; để trống thì
+đường này trả `404` như đường không có. Khoá sai hay thiếu: `401`, BE không đọc Google. Khoá đúng: BE bỏ bản đang giữ,
+đọc lại Google và trả `200 { "ok": true }`. Nhiều lệnh cùng lúc dùng chung một lần đọc; sau mỗi lần đọc, lệnh tới trong
+`JOBS_REFRESH_MIN_INTERVAL_SECONDS` (mặc định 10) nhận `429` kèm `Retry-After`. Google lỗi: `502 UPSTREAM_FAILED` cho
+lệnh đó, các lượt hỏi khác vẫn nhận bản cũ. Đường này không trả header CORS (chỉ dành cho máy chủ gọi máy chủ).
+Khi cả `JOBS_FE_REVALIDATE_URL` và `JOBS_FE_REVALIDATE_SECRET` có giá trị, sau mỗi lần đọc thật BE gọi `POST` địa chỉ đó
+(khoá trong header `x-revalidate-secret`, chờ tối đa 3 giây); FE lỗi hay chậm chỉ ghi cảnh báo, lệnh của BE vẫn `200`.
 
 **Nộp hồ sơ đối chiếu tin.** `job_id` khớp một tin đang hiện thì `ten_vi_tri` lưu theo tên của nguồn tin. Khi
 `APPLICATIONS_REJECT_UNKNOWN_JOB=true`, mã không phải tin đang hiện bị trả `400 INVALID_INPUT` ở `fields.job_id`
@@ -276,7 +290,8 @@ src/
   google/drive.ts            tải CV, thư mục con, đổi tên, thùng rác; JD Docs/Word/PDF sang HTML
   google/sheets.ts           đọc/ghi tab
   jobs/
-    router.ts                GET /api/jobs, GET /api/jobs/:id
+    router.ts                GET /api/jobs, GET /api/jobs/:id, POST /api/jobs/refresh
+    refresh.ts               lệnh làm mới: kiểm khoá, gộp lệnh cùng lúc, khoảng nghỉ, báo FE
     catalog.ts               gộp hai nguồn, bộ nhớ đệm, danh mục lọc, tin liên quan, JD
     talenthub.ts             tab job → tin (quy tắc hiện tin)
     base-tab.ts              tab tin_base → tin
