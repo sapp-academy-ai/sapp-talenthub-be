@@ -89,7 +89,10 @@ export function jobsRefresher(catalog: JobCatalog, options: JobsRefreshOptions, 
   /** Còn bao lâu nữa mới được bắt đầu lượt đọc thật kế tiếp (0 = được ngay). Khoảng nghỉ tính từ lúc lượt đọc trước KẾT THÚC. */
   function msUntilAllowed(): number {
     if (lastReadAt === undefined) return 0;
-    return Math.max(0, options.minIntervalMs - (now().getTime() - lastReadAt));
+    const at = now().getTime();
+    // Đồng hồ hệ thống lùi (NTP, VM tỉnh lại): lấy mốc lại từ bây giờ, để khoảng chờ không dài quá một khoảng nghỉ.
+    if (at < lastReadAt) lastReadAt = at;
+    return Math.max(0, options.minIntervalMs - (at - lastReadAt));
   }
 
   /**

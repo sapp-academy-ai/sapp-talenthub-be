@@ -137,4 +137,13 @@ describe('lệnh làm mới trả 202 ngay và hẹn một lượt đọc chung,
     expect(await first).toBe('UPSTREAM_FAILED');
     expect(starts).toEqual([0, 1100]);
   });
+
+  it('L1: đồng hồ hệ thống lùi 60 giây sau một lượt đọc → lượt hẹn vẫn đọc sau tối đa một khoảng nghỉ, không chờ thêm 60 giây', async () => {
+    const r = build();
+    expect((await readNow(r)).kind).toBe('done');
+    vi.setSystemTime(Date.now() - 60_000);
+    expect((await r.run()).kind).toBe('accepted');
+    await vi.advanceTimersByTimeAsync(INTERVAL + READ_MS);
+    expect(starts.length).toBe(2);
+  });
 });
