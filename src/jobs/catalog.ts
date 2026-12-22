@@ -38,6 +38,11 @@ export interface JobCatalog {
   detail(id: string): Promise<{ job: JobDetail; related: JobSummary[] } | null>;
   /** Tin đang hiện theo mã (dùng khi nhận hồ sơ); không có: null. */
   find(id: string): Promise<Job | null>;
+  /**
+   * Đọc lại Google ngay và thay bản đang giữ (lệnh làm mới). Lỗi thì ném và giữ nguyên bản cũ. Lượt đọc nền đã bắt đầu
+   * trước đó mà xong sau không ghi đè bản mới.
+   */
+  reload(): Promise<void>;
 }
 
 interface Snapshot {
@@ -89,6 +94,8 @@ export function jobCatalog(deps: JobCatalogDeps): JobCatalog {
   const waitMs = deps.waitMs ?? 5000;
   let snapshot: Snapshot | undefined;
   let loading: Promise<Snapshot> | undefined;
+  /** Tăng mỗi lần reload(): kết quả của lượt đọc thuộc đời cũ hơn là bản cũ hơn, không được ghi đè. */
+  let generation = 0;
   const jdCache = new Map<string, { html: string; at: number }>();
   const jdLoading = new Map<string, Promise<string>>();
 
@@ -134,22 +141,32 @@ export function jobCatalog(deps: JobCatalogDeps): JobCatalog {
     return { jobs: merged, loadedAt: at.getTime(), generatedAt: vnIso(at) };
   }
 
-  /** Một lượt đọc Google tại một thời điểm; lỗi thì giữ bản cũ (nếu có) và ghi log. */
-  function refresh(): Promise<Snapshot> {
-    loading ??= load()
-      .then((fresh) => (snapshot = fresh))
+  /** Bắt đầu một lượt đọc Google; lỗi thì giữ bản cũ (nếu có) và ghi log. */
+  function startLoad(): Promise<Snapshot> {
+    const born = generation;
+    const reading: Promise<Snapshot> = load()
+      .then((fresh) => {
+        if (born !== generation) return snapshot ?? fresh; // lệnh làm mới đã chen vào: lượt này là bản cũ hơn
+        return (snapshot = fresh);
+      })
       .catch((err: unknown) => {
         deps.logger.error('jobs_refresh_failed', {
           detail: err instanceof Error ? err.message : 'unknown',
           servingFrom: snapshot?.generatedAt ?? null,
         });
         // Lùi lại một chu kỳ trước khi thử lại, để lúc Google sập không mỗi lượt xem lại gọi Google.
-        if (snapshot) snapshot = { ...snapshot, loadedAt: now().getTime() };
+        if (snapshot && born === generation) snapshot = { ...snapshot, loadedAt: now().getTime() };
         throw err;
       })
       .finally(() => {
-        loading = undefined;
+        if (loading === reading) loading = undefined;
       });
+    return reading;
+  }
+
+  /** Một lượt đọc Google tại một thời điểm. */
+  function refresh(): Promise<Snapshot> {
+    loading ??= startLoad();
     return loading;
   }
 
@@ -229,6 +246,12 @@ export function jobCatalog(deps: JobCatalogDeps): JobCatalog {
   }
 
   return {
+    async reload() {
+      generation++;
+      loading = startLoad();
+      await loading;
+    },
+
     async list() {
       const { snap, jobs } = await visible();
       return {

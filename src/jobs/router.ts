@@ -1,14 +1,31 @@
 import { Router } from 'express';
 import { AppError } from '../errors.js';
 import type { JobCatalog } from './catalog.js';
+import type { JobsRefresher } from './refresh.js';
 import { JOB_ID } from './text.js';
 
 /** Trình duyệt và CDN được giữ câu trả lời 60 giây (hợp đồng API). */
 const CACHE = 'public, max-age=60';
 
-/** GET /api/jobs, GET /api/jobs/:id — công khai, chỉ đọc. Hợp đồng: kb/decisions/2026-12-21-hop-dong-api-tin-tuyen-dung.md */
-export function jobsRouter(catalog: JobCatalog): Router {
+/**
+ * GET /api/jobs, GET /api/jobs/:id — công khai, chỉ đọc. Hợp đồng: kb/decisions/2026-12-21-hop-dong-api-tin-tuyen-dung.md
+ * POST /api/jobs/refresh — chỉ có khi truyền `refresher` (đã cấu hình khoá); không thì đường này không tồn tại (404).
+ */
+export function jobsRouter(catalog: JobCatalog, refresher?: JobsRefresher): Router {
   const router = Router();
+
+  if (refresher) {
+    router.post('/api/jobs/refresh', async (req, res) => {
+      res.set('cache-control', 'no-store');
+      if (!refresher.authorized(req.get('x-refresh-secret'))) throw new AppError('UNAUTHORIZED', { detail: 'refresh secret' });
+      const outcome = await refresher.run();
+      if (outcome.kind === 'too_soon') {
+        res.set('retry-after', String(outcome.retryAfterSeconds));
+        throw new AppError('RATE_LIMITED', { detail: 'refresh too soon' });
+      }
+      res.json({ ok: true });
+    });
+  }
 
   router.get('/api/jobs', async (_req, res) => {
     const data = await catalog.list();

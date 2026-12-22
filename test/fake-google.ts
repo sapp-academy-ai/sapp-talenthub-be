@@ -22,6 +22,8 @@ export interface FakeGoogleState {
   failNext: { match: RegExp; status: number }[];
   /** Lượt gọi khớp mẫu URL bị treo (không trả lời, chỉ dừng khi bị huỷ): giả Google rất chậm. */
   hang: RegExp[];
+  /** Lượt gọi khớp mẫu URL: trả lời đúng nội dung lúc gọi nhưng chỉ giao sau khi `until` xong. */
+  hold: { match: RegExp; until: Promise<void> }[];
   /** Trả 401 một lần cho lượt gọi API kế tiếp (giả token bị thu hồi). */
   revokeOnce: boolean;
   requests: { method: string; url: string }[];
@@ -59,6 +61,7 @@ export function fakeGoogle(initialTabs: Record<string, unknown[][]> = {}, docs: 
     docs: new Map(Object.entries(docs)),
     failNext: [],
     hang: [],
+    hold: [],
     revokeOnce: false,
     requests: [],
     converted: new Map(),
@@ -77,7 +80,7 @@ export function fakeGoogle(initialTabs: Record<string, unknown[][]> = {}, docs: 
     return m ? m[1]!.replace(/''/g, "'") : decodeURIComponent(range).split('!')[0]!;
   };
 
-  const fetchImpl: typeof fetch = async (input, init) => {
+  const answer: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
     const method = (init?.method ?? 'GET').toUpperCase();
     state.requests.push({ method, url: url.toString() });
@@ -242,6 +245,16 @@ export function fakeGoogle(initialTabs: Record<string, unknown[][]> = {}, docs: 
       }
     }
     return json(404, { error: { status: 'NOT_FOUND', url: url.toString() } });
+  };
+
+  /** Giữ câu trả lời (đã tính theo nội dung Sheet lúc gọi) cho tới khi `until` xong: giả Google trả chậm. */
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const key = `${(init?.method ?? 'GET').toUpperCase()} ${url.pathname}`;
+    const held = state.hold.find((h) => h.match.test(key));
+    const res = await answer(input, init);
+    if (held) await held.until;
+    return res;
   };
 
   return { state, fetch: fetchImpl };

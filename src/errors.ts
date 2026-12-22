@@ -4,7 +4,9 @@ export const ERRORS = {
   CV_REQUIRED: { status: 400, message: 'Vui lòng đính kèm CV.' },
   CV_INVALID_TYPE: { status: 415, message: 'CV cần là file PDF, DOC hoặc DOCX.' },
   CV_TOO_LARGE: { status: 413, message: 'CV vượt quá dung lượng cho phép.' },
+  UNAUTHORIZED: { status: 401, message: 'Không có quyền thực hiện thao tác này.' },
   NOT_FOUND: { status: 404, message: 'Không tìm thấy địa chỉ này.' },
+  RATE_LIMITED: { status: 429, message: 'Yêu cầu quá dồn dập, vui lòng thử lại sau.' },
   UPSTREAM_FAILED: { status: 502, message: 'Hệ thống đang bận, vui lòng thử lại sau ít phút.' },
   INTERNAL: { status: 500, message: 'Có lỗi xảy ra, vui lòng thử lại sau.' },
 } as const;

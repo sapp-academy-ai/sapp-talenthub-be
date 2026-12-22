@@ -36,6 +36,15 @@ export interface JobsOptions {
   maxAgeMs?: number;
   /** Hạn chờ đọc lại khi bản quá tuổi tối đa (mặc định 5000). */
   waitMs?: number;
+  /** Bật POST /api/jobs/refresh. */
+  refresh?: {
+    secret: string;
+    minIntervalMs?: number;
+    feUrl?: string;
+    feSecret?: string;
+    feTimeoutMs?: number;
+    fetch?: typeof fetch;
+  };
   talentHubSheet?: string | null;
   baseSheet?: string | null;
   rejectUnknownJob?: boolean;
@@ -126,6 +135,15 @@ export function setup(
     trustProxy: 0,
     logger: opts.logger ?? silentLogger,
     jobs,
+    jobsRefresh: opts.jobs?.refresh && {
+      secret: opts.jobs.refresh.secret,
+      minIntervalMs: opts.jobs.refresh.minIntervalMs ?? 10_000,
+      feUrl: opts.jobs.refresh.feUrl ?? '',
+      feSecret: opts.jobs.refresh.feSecret ?? '',
+      feTimeoutMs: opts.jobs.refresh.feTimeoutMs,
+      fetch: opts.jobs.refresh.fetch,
+      now: opts.jobs.now ?? (() => JOBS_NOW),
+    },
   });
   return { app, google: g, jobs, scheduled };
 }
