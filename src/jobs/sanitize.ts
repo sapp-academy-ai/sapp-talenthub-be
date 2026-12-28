@@ -1,9 +1,20 @@
 import sanitizeHtml from 'sanitize-html';
+import { BOLD, ITALIC, formatJd } from './jd-format.js';
+
+const style = (attribs: sanitizeHtml.Attributes): string => attribs.style ?? '';
+const isBold = (attribs: sanitizeHtml.Attributes): boolean => /(^|;)\s*font-weight\s*:\s*(bold|[6-9]00)/i.test(style(attribs));
+const isItalic = (attribs: sanitizeHtml.Attributes): boolean => /(^|;)\s*font-style\s*:\s*italic/i.test(style(attribs));
+/** Dán từ Google Docs vào ô soạn thảo hay kèm <b style="font-weight:normal"> bọc cả bài: đó không phải chữ đậm. */
+const boldTag = (tagName: string, attribs: sanitizeHtml.Attributes): sanitizeHtml.Tag => ({
+  tagName: /(^|;)\s*font-weight\s*:\s*(normal|[1-5]00)/i.test(style(attribs)) ? 'span' : tagName,
+  attribs: {},
+});
 
 /**
  * Làm sạch HTML của JD (Google Docs xuất ra, hay nội dung soạn trên Base) trước khi trả ra trang công khai.
  * Danh sách trắng: chỉ thẻ định dạng, không script/style/iframe/form/ảnh, không thuộc tính sự kiện hay style,
  * link chỉ http/https/mailto. Thẻ không được phép bị bỏ nhưng giữ chữ bên trong (trừ script, style… bỏ cả nội dung).
+ * Google Docs ghi chữ đậm, nghiêng bằng style của span: đọc ra trước khi bỏ style. Sau đó formatJd đưa tiêu đề mục về một kiểu.
  */
 const OPTIONS: sanitizeHtml.IOptions = {
   allowedTags: [
@@ -15,12 +26,15 @@ const OPTIONS: sanitizeHtml.IOptions = {
     'table', 'thead', 'tbody', 'tr', 'th', 'td',
   ],
   // target/rel của <a> do transformTags bên dưới đặt (ghi đè mọi thuộc tính người soạn đưa vào).
-  allowedAttributes: { a: ['href', 'target', 'rel'], td: ['colspan', 'rowspan'], th: ['colspan', 'rowspan'] },
+  allowedAttributes: { a: ['href', 'target', 'rel'], td: ['colspan', 'rowspan'], th: ['colspan', 'rowspan'], span: [BOLD, ITALIC] },
   allowedSchemes: ['http', 'https', 'mailto'],
   allowProtocolRelative: false,
   disallowedTagsMode: 'discard',
   nonTextTags: ['script', 'style', 'textarea', 'option', 'noscript', 'title', 'head'],
   transformTags: {
+    span: (tagName, attribs): sanitizeHtml.Tag => ({ tagName, attribs: { ...(isBold(attribs) && { [BOLD]: '1' }), ...(isItalic(attribs) && { [ITALIC]: '1' }) } }),
+    b: boldTag,
+    strong: boldTag,
     // Link trong Google Docs bị bọc qua https://www.google.com/url?q=<link thật>&sa=…: lấy lại link thật.
     // Link ra ngoài mở tab mới, không gửi referrer, không truyền quyền cho trang đích.
     a: (_tagName, attribs): sanitizeHtml.Tag => {
@@ -42,7 +56,7 @@ export function sanitizeJobHtml(html: string): string {
   // Google Docs xuất cả trang <html><head><style>…: chỉ lấy phần thân. Đoạn HTML thường (JD của Base) giữ nguyên cả đoạn.
   const page = /^\s*(<!doctype[^>]*>\s*)?<html[\s>]/i.test(html);
   const body = page ? (/<body[^>]*>([\s\S]*)<\/body>/i.exec(html)?.[1] ?? html) : html;
-  return sanitizeHtml(body, OPTIONS)
-    .replace(/<(p|span|div)>(\s|&nbsp;)*<\/\1>/g, '')
+  return formatJd(sanitizeHtml(body, OPTIONS))
+    .replace(/<(p|span|div|strong|em|h[1-6])>(\s|&nbsp;)*<\/\1>/g, (_all, tag: string) => (/^(span|strong|em)$/.test(tag) ? ' ' : ''))
     .trim();
 }
