@@ -297,7 +297,8 @@ src/
     catalog.ts               gộp hai nguồn, bộ nhớ đệm, danh mục lọc, tin liên quan, JD
     talenthub.ts             tab job → tin (quy tắc hiện tin)
     base-tab.ts              tab tin_base → tin
-    sanitize.ts              làm sạch HTML của JD
+    sanitize.ts              làm sạch HTML của JD, giữ chữ đậm và nghiêng
+    jd-format.ts             đưa tiêu đề mục của JD về hai cấp h2, h3
     text.ts, table.ts        ngày giờ VN, slug, loại hình; đọc tab theo tên cột
     types.ts                 dạng dữ liệu theo hợp đồng API
   applications/
