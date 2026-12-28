@@ -95,6 +95,9 @@ describe('JD: ca khó khi nhận tiêu đề', () => {
     ['tên mục không số, ý con có số', b, ['Mô tả công việc', '1. Tư vấn', 'Yêu cầu', '1. Học vấn', 'Quyền lợi'], ['h2 Mô tả công việc', 'h3 1. Tư vấn', 'h2 Yêu cầu', 'h3 1. Học vấn', 'h2 Quyền lợi']],
     ['như trên, không đậm, chữ hoa', p, ['MÔ TẢ CÔNG VIỆC', 'x.', 'YÊU CẦU', 'QUYỀN LỢI'], ['h2 MÔ TẢ CÔNG VIỆC', 'h2 YÊU CẦU', 'h2 QUYỀN LỢI']],
     ['mục chính đánh chữ cái', b, ['A. MÔ TẢ CÔNG VIỆC', '1. Tư vấn', 'B. YÊU CẦU', 'C. QUYỀN LỢI'], ['h2 A. MÔ TẢ CÔNG VIỆC', 'h3 1. Tư vấn', 'h2 B. YÊU CẦU', 'h2 C. QUYỀN LỢI']],
+    ['mục chính đánh số, ý con đánh chữ cái', b, ['1. Mô tả công việc', 'A. Kỹ năng', 'B. Thái độ', '2. Yêu cầu'], ['h2 1. Mô tả công việc', 'h3 A. Kỹ năng', 'h3 B. Thái độ', 'h2 2. Yêu cầu']],
+    ['mục chính viết hoa lẫn viết thường', b, ['1. TỔNG QUAN', '2. Yêu cầu', '1. Học vấn'], ['h2 1. TỔNG QUAN', 'h2 2. Yêu cầu', 'h3 1. Học vấn']],
+    ['mục con không có chấm sau số, tên bắt đầu bằng từ chỉ đơn vị', b, ['2. YÊU CẦU', '2.1 Giờ làm việc', '2.2 Điểm cộng', '2.3 Năm kinh nghiệm'], ['h2 2. YÊU CẦU', 'h3 2.1 Giờ làm việc', 'h3 2.2 Điểm cộng', 'h3 2.3 Năm kinh nghiệm']],
     ['ngày, tiền, lời kêu gọi in đậm', b, ['Mô tả công việc', 'HẠN NỘP HỒ SƠ 31/12/2026', 'ỨNG TUYỂN NGAY!', 'Lương từ 15 đến 20 triệu', '1.000 USD thưởng', '10.5 triệu thưởng'], ['h2 Mô tả công việc']],
     ['ý đánh số viết tắt, không đậm', p, ['1. TỔNG QUAN VỊ TRÍ', '1. CV', '2. IELTS 7.0', '3. MBA, MSC'], ['h2 1. TỔNG QUAN VỊ TRÍ']],
   ])('%s', (_ten, dong, vao, ra) => {
@@ -112,6 +115,19 @@ describe('JD: ca khó khi nhận tiêu đề', () => {
     expect(sanitizeJobHtml(cau)).toBe(cau);
   });
 
+  it('tên mục quen thuộc là Heading 1 duy nhất, mục sau chỉ là dòng đậm: vẫn là mục chính', () => {
+    expect(heads(sanitizeJobHtml('<h1>Mô tả công việc</h1><h2>1. Tư vấn</h2>' + b('Yêu cầu')))).toEqual(['h2 Mô tả công việc', 'h3 1. Tư vấn', 'h2 Yêu cầu']);
+  });
+
+  it('dòng trống đặt kiểu Heading: không để lại tiêu đề rỗng', () => {
+    expect(sanitizeJobHtml('<h1><br></h1><h1>Quyền lợi</h1>')).toBe('<p><br /></p><h2>Quyền lợi</h2>');
+  });
+
+  it('khối nằm trong Heading: hai đoạn không dính chữ, danh sách không nằm trong tiêu đề', () => {
+    expect(sanitizeJobHtml('<h2><p>Kỹ năng</p><p>Thái độ</p></h2>')).toBe('<h2>Kỹ năng<br>Thái độ</h2>');
+    expect(sanitizeJobHtml('<h1><ul><li>x</li></ul></h1><h2>Yêu cầu</h2>')).toBe('<div><ul><li>x</li></ul></div><h2>Yêu cầu</h2>');
+  });
+
   it('đoạn văn nằm trong Heading: không để p lồng trong p hay trong tiêu đề', () => {
     expect(sanitizeJobHtml('<h1><p>Chuyên viên</p></h1><h2><p>Mô tả</p></h2>')).toBe('<p><strong>Chuyên viên</strong></p><h2>Mô tả</h2>');
   });
@@ -125,6 +141,7 @@ describe('JD: an toàn và không mất chữ', () => {
 
   it('đầu vào rất lớn không làm nghẽn hay lỗi', { timeout: 5000 }, () => {
     expect(sanitizeJobHtml(`<p>${'('.repeat(160_000)}</p>`)).toHaveLength(160_007);
+    expect(sanitizeJobHtml(`<p>1. ${'('.repeat(160_000)}</p>`)).toHaveLength(160_010);
     expect(sanitizeJobHtml(`<p>${'<span style="font-weight:700">a</span>'.repeat(40_000)}</p>`)).toContain('aaa');
     expect(sanitizeJobHtml('<h2>a</h2>'.repeat(150_000))).toContain('<h2>a</h2>');
   });
