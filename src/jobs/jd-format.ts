@@ -63,8 +63,9 @@ function emphasis(nodes: Node[]): Node[] {
       }
     }
     const prev = out[out.length - 1];
-    if (prev && isEl(prev) && isEl(next) && prev.tag === next.tag && (next.tag === 'strong' || next.tag === 'em')) prev.kids = emphasis([...prev.kids, ...next.kids]);
-    else out.push(next);
+    if (prev && isEl(prev) && isEl(next) && prev.tag === next.tag && (next.tag === 'strong' || next.tag === 'em')) {
+      for (const k of next.kids) prev.kids.push(k);
+    } else out.push(next);
   }
   return out;
 }
@@ -87,6 +88,7 @@ function plainInside(node: El): void {
 function flow(nodes: Node[], out: El[] = []): El[] {
   for (const n of nodes) {
     if (!isEl(n) || (INLINE.has(n.tag) && inlineOnly(n.kids))) continue;
+    if (HEADING.test(n.tag)) n.kids = n.kids.flatMap((k) => (isEl(k) && (k.tag === 'p' || k.tag === 'div' || HEADING.test(k.tag)) ? k.kids : [k]));
     if (HEADING.test(n.tag) || n.tag === 'p' || (n.tag === 'div' && inlineOnly(n.kids))) out.push(n);
     else if (n.tag === 'div' || INLINE.has(n.tag)) flow(n.kids, out);
     else plainInside(n);
@@ -94,17 +96,20 @@ function flow(nodes: Node[], out: El[] = []): El[] {
   return out;
 }
 
-type Numbering = 'roman' | 'number' | 'sub' | '';
+/** letter: số La Mã hay chữ cái (I. II. / A. B.); number: 1. 2.; sub: 1.1. */
+type Numbering = 'letter' | 'number' | 'sub' | '';
+/** Số đi với đơn vị hay ngày tháng: tiền lương, hạn nộp…, không phải tên mục. */
+const AMOUNT = /\d\s?\/\s?\d|\d\s?(%|(triệu|tr|nghìn|usd|vnđ|vnd|đồng|đ|năm|tháng|giờ|điểm)(?!\p{L}))/iu;
 
 function numbering(text: string): Numbering {
-  if (/^\d{1,2}(\.\d{1,2}){1,3}(\.(?!\d)|\s)/.test(text)) return 'sub';
+  if (/^\d{1,2}(\.\d{1,2}){1,3}(\.(?!\d)|\s)/.test(text)) return AMOUNT.test(text.slice(0, 16)) ? '' : 'sub';
   if (/^\d{1,2}\s?[.)](?!\d)/.test(text)) return 'number';
-  if (/^[IVX]{1,5}\s?[.)]/.test(text)) return 'roman';
+  if (/^([IVX]{1,5}|[A-H])\s?[.)]\s?\p{L}/u.test(text)) return 'letter';
   return '';
 }
 
 /** Phần chữ của tiêu đề, bỏ số thứ tự ở đầu và chú thích trong ngoặc ở cuối. */
-const nameOf = (text: string): string => text.replace(/^([\d.]+|[IVX]{1,5}\s?[.)])\s*/, '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+const nameOf = (text: string): string => text.replace(/^(\d[\d.]*\)?|([IVX]{1,5}|[A-H])\s?[.)])\s*/, '').replace(/\s*\([^)]*\)\s*$/, '').trim();
 const isCaps = (text: string): boolean => /\p{L}{2}/u.test(nameOf(text)) && nameOf(text) === nameOf(text).toUpperCase();
 
 const KNOWN = new RegExp(
@@ -113,8 +118,10 @@ const KNOWN = new RegExp(
       'mô tả( công việc)?',
       '(trách nhiệm|nhiệm vụ)( chính| công việc)?',
       'mục tiêu (vị trí|công việc)',
+      'tổng quan',
       '(về|giới thiệu( về)?|tổng quan) (vị trí|công ty|sapp( academy)?)',
-      'yêu cầu( ứng viên| công việc)?',
+      'yêu cầu( ứng viên| công việc| năng lực)?',
+      'chỉ số đánh giá hiệu quả',
       '(quyền lợi|phúc lợi|đãi ngộ|chế độ đãi ngộ)( và đãi ngộ| và phúc lợi)?',
       '(thời gian|địa điểm)( và địa điểm)? làm việc',
       '(thông tin|cách thức) ứng tuyển',
@@ -122,7 +129,7 @@ const KNOWN = new RegExp(
     ].join('|') +
     ')$',
 );
-const isKnown = (text: string): boolean => KNOWN.test(nameOf(text.replace(/\s*:$/, '')).normalize('NFC').toLowerCase());
+const isKnown = (text: string): boolean => text.length <= TITLE_MAX && KNOWN.test(nameOf(text.replace(/\s*:$/, '')).normalize('NFC').toLowerCase());
 
 interface Line {
   node: El;
@@ -138,8 +145,15 @@ function lineOf(node: El): Line {
   const text = textOf(node.kids);
   const kind = numbering(text);
   const short = text !== '' && text.length <= TITLE_MAX && !/[.;:,]$/.test(text) && !/^[^:]{1,40}:\s*\S/.test(text);
-  return { node, text, kind, bold: short && allBold(node.kids), sure: short && (kind === 'sub' ? /^[\d.]+\.\s/.test(text) : kind !== '' && isCaps(text)) };
+  const name = short ? nameOf(text) : '';
+  // Không đậm thì phải chặt hơn: "1. CV", "2. IELTS 7.0" là ý trong danh sách, không phải tên mục.
+  const sure = kind === 'sub' ? /^[\d.]+\.\s/.test(text) : kind !== '' && isCaps(text) && name.length >= 8 && !/[\d,]/.test(name);
+  const phrase = kind !== '' || !(/!$|^\d/.test(text) || AMOUNT.test(text));
+  return { node, text, kind, bold: short && phrase && allBold(node.kids), sure: short && sure };
 }
+
+/** Dòng có thể là tiêu đề mục. */
+const isTitle = (l: Line): boolean => l.bold || l.sure || isKnown(l.text);
 
 const setTag = (node: El, tag: string, kids: Node[] = node.kids): void => void Object.assign(node, el(tag, kids));
 const setHeading = (node: El, level: 2 | 3): void => setTag(node, `h${level}`, withoutBold(node.kids));
@@ -149,31 +163,43 @@ function fromHeadings(lines: Line[], heads: Line[]): void {
   const depth = (l: Line): number => Number(l.node.tag[1]);
   const [first, ...rest] = heads;
   // Tên vị trí đặt Heading ở đầu bài, cao hơn mọi mục bên dưới: trang đã có tên tin, để thành dòng đậm.
-  const title = first && first === lines[0] && rest.length > 0 && !first.kind && rest.every((l) => depth(l) > depth(first)) ? first : undefined;
+  const at = first && !first.kind ? lines.indexOf(first) : -1;
+  const leads = first && (at === 0 || (at === 1 && !isKnown(first.text))) && rest.every((l) => depth(l) > depth(first));
+  const below = lines.slice(at + 1);
+  const title = leads && (rest.length > 0 || (!isKnown(first.text) && below.some(isTitle))) ? first : undefined;
+  if (title) setTag(title.node, 'p', [el('strong', withoutBold(title.node.kids))]);
+  // Chỉ tên vị trí dùng Heading, các mục là dòng đậm hay đánh số.
+  if (title && rest.length === 0) return fromLines(below, true);
   const sections = title ? rest : heads;
-  const top = Math.min(...sections.map(depth));
+  const top = sections.reduce((min, l) => Math.min(min, depth(l)), 6);
   const levels = new Map(sections.map((l): [Line, 2 | 3] => [l, l.kind === 'sub' || depth(l) > top ? 3 : 2]));
+  const peers = new Map<Numbering, 2 | 3>();
+  for (const [l, level] of levels) if (l.kind && !peers.has(l.kind)) peers.set(l.kind, level);
   for (const l of lines) {
-    if (heads.includes(l)) continue;
-    const peer = l.bold && l.kind ? sections.find((s) => s.kind === l.kind) : undefined;
-    if (peer) levels.set(l, levels.get(peer)!);
+    if (levels.has(l) || l === title) continue;
+    const peer = l.bold ? peers.get(l.kind) : undefined;
+    if (peer) levels.set(l, peer);
     else if (isKnown(l.text)) levels.set(l, 2);
   }
-  if (title) setTag(title.node, 'p', [el('strong', withoutBold(title.node.kids))]);
   for (const [l, level] of levels) setHeading(l.node, level);
 }
 
 /** JD không dùng Heading: nhận tiêu đề theo số thứ tự, chữ đậm, tên mục quen thuộc. */
-function fromLines(lines: Line[]): void {
-  const titles = lines.filter((l) => l.bold || l.sure || isKnown(l.text));
+function fromLines(lines: Line[], titled = false): void {
+  const titles = lines.filter(isTitle);
+  const opening = titled ? undefined : lines[0];
   const has = (test: (l: Line) => boolean): boolean => titles.some(test);
-  // Dấu hiệu của mục chính: số La Mã, rồi số thường (chữ hoa nếu có mục chữ hoa), rồi tên quen thuộc, rồi mọi dòng đậm.
+  // Mục chính là tên quen thuộc không đánh số, số chỉ dùng cho ý con bên trong từng mục.
+  const named = titles.filter((l) => !l.kind && isKnown(l.text)).length >= 2 && !has((l) => (l.kind === 'letter' || l.kind === 'number') && isKnown(l.text));
+  // Dấu hiệu của mục chính: số La Mã hay chữ cái, rồi số thường (chữ hoa nếu có mục chữ hoa), rồi tên quen thuộc, rồi mọi dòng đậm.
   const capsNumber = has((l) => l.kind === 'number' && isCaps(l.text));
   let isMain: (l: Line) => boolean;
-  if (has((l) => l.kind === 'roman')) isMain = (l) => l.kind === 'roman';
+  const byName = (l: Line): boolean => !l.kind && (isKnown(l.text) || (l !== opening && isCaps(l.text)));
+  if (named) isMain = byName;
+  else if (has((l) => l.kind === 'letter')) isMain = (l) => l.kind === 'letter';
   else if (has((l) => l.kind === 'number')) isMain = (l) => l.kind === 'number' && (!capsNumber || isCaps(l.text));
-  else if (has((l) => isKnown(l.text))) isMain = (l) => isKnown(l.text) || (l !== lines[0] && l.kind === '' && isCaps(l.text));
-  else isMain = (l) => l !== lines[0] && l.kind !== 'sub';
+  else if (has((l) => isKnown(l.text))) isMain = byName;
+  else isMain = (l) => l !== opening && l.kind !== 'sub';
   let started = false;
   for (const l of titles) {
     const main = isMain(l);
@@ -191,7 +217,8 @@ function splitGlued(nodes: Node[]): Node[] {
     const last = n.kids[n.kids.length - 1];
     if (n.tag !== 'p' || n.kids.length < 2 || !last || !isEl(last) || last.tag === 'a') return [n];
     const line = lineOf(el('p', [last]));
-    if (!line.sure || line.kind === 'sub' || textOf(n.kids.slice(0, -1)) === '') return [n];
+    // Đoạn trước phải đã hết câu, nếu không thì mảnh cuối là phần còn lại của câu.
+    if (!line.sure || line.kind === 'sub' || !/[.!?;:)]$/.test(textOf(n.kids.slice(0, -1)))) return [n];
     n.kids = n.kids.slice(0, -1);
     return [n, line.node];
   });
@@ -202,7 +229,7 @@ export function formatJd(html: string): string {
   const lines = flow(nodes).map(lineOf).filter((l) => l.text !== '');
   const heads = lines.filter((l) => HEADING.test(l.node.tag) && l.text.length <= TITLE_MAX * 2);
   // Cả đoạn văn dài bị đặt kiểu Heading: là đoạn văn.
-  for (const l of lines) if (HEADING.test(l.node.tag) && !heads.includes(l)) setTag(l.node, 'p');
+  for (const l of lines) if (HEADING.test(l.node.tag) && l.text.length > TITLE_MAX * 2) setTag(l.node, 'p');
   if (heads.length > 0) fromHeadings(lines, heads);
   else fromLines(lines);
   return render(nodes);

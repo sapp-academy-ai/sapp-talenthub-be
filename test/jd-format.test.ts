@@ -90,7 +90,45 @@ describe('JD: tiêu đề mục về hai cấp h2, h3', () => {
   });
 });
 
+describe('JD: ca khó khi nhận tiêu đề', () => {
+  it.each([
+    ['tên mục không số, ý con có số', b, ['Mô tả công việc', '1. Tư vấn', 'Yêu cầu', '1. Học vấn', 'Quyền lợi'], ['h2 Mô tả công việc', 'h3 1. Tư vấn', 'h2 Yêu cầu', 'h3 1. Học vấn', 'h2 Quyền lợi']],
+    ['như trên, không đậm, chữ hoa', p, ['MÔ TẢ CÔNG VIỆC', 'x.', 'YÊU CẦU', 'QUYỀN LỢI'], ['h2 MÔ TẢ CÔNG VIỆC', 'h2 YÊU CẦU', 'h2 QUYỀN LỢI']],
+    ['mục chính đánh chữ cái', b, ['A. MÔ TẢ CÔNG VIỆC', '1. Tư vấn', 'B. YÊU CẦU', 'C. QUYỀN LỢI'], ['h2 A. MÔ TẢ CÔNG VIỆC', 'h3 1. Tư vấn', 'h2 B. YÊU CẦU', 'h2 C. QUYỀN LỢI']],
+    ['ngày, tiền, lời kêu gọi in đậm', b, ['Mô tả công việc', 'HẠN NỘP HỒ SƠ 31/12/2026', 'ỨNG TUYỂN NGAY!', 'Lương từ 15 đến 20 triệu', '1.000 USD thưởng', '10.5 triệu thưởng'], ['h2 Mô tả công việc']],
+    ['ý đánh số viết tắt, không đậm', p, ['1. TỔNG QUAN VỊ TRÍ', '1. CV', '2. IELTS 7.0', '3. MBA, MSC'], ['h2 1. TỔNG QUAN VỊ TRÍ']],
+  ])('%s', (_ten, dong, vao, ra) => {
+    expect(heads(sanitizeJobHtml(vao.map(dong).join('')))).toEqual(ra);
+  });
+
+  it('tên vị trí là Heading 1 sau một dòng mở đầu, hay các mục bên dưới chỉ là dòng đậm: không thành mục', () => {
+    expect(heads(sanitizeJobHtml('<p>SAPP tuyển dụng</p><h1>Chuyên viên Marketing</h1><h2>Mô tả công việc</h2><h2>Yêu cầu</h2>'))).toEqual(['h2 Mô tả công việc', 'h2 Yêu cầu']);
+    const out = sanitizeJobHtml('<h1>Chuyên viên</h1>' + b('I. GIỚI THIỆU') + b('II. MÔ TẢ') + b('III. LƯƠNG THƯỞNG'));
+    expect(out).toBe('<p><strong>Chuyên viên</strong></p><h2>I. GIỚI THIỆU</h2><h2>II. MÔ TẢ</h2><h2>III. LƯƠNG THƯỞNG</h2>');
+  });
+
+  it('câu văn kết bằng số và chữ viết tắt không bị cắt đôi', () => {
+    const cau = '<p><span>Ưu tiên ứng viên đã đỗ </span><span>2. CFA LEVEL HAI</span></p>';
+    expect(sanitizeJobHtml(cau)).toBe(cau);
+  });
+
+  it('đoạn văn nằm trong Heading: không để p lồng trong p hay trong tiêu đề', () => {
+    expect(sanitizeJobHtml('<h1><p>Chuyên viên</p></h1><h2><p>Mô tả</p></h2>')).toBe('<p><strong>Chuyên viên</strong></p><h2>Mô tả</h2>');
+  });
+});
+
 describe('JD: an toàn và không mất chữ', () => {
+  it('span rỗng giữa từ không thêm dấu cách, span chỉ có dấu cách giữ dấu cách', () => {
+    expect(sanitizeJobHtml('<p>Mar<span></span>keting</p>')).toBe('<p>Marketing</p>');
+    expect(sanitizeJobHtml('<p><span>a</span><span> </span><span>b</span></p>')).toBe('<p><span>a</span> <span>b</span></p>');
+  });
+
+  it('đầu vào rất lớn không làm nghẽn hay lỗi', { timeout: 5000 }, () => {
+    expect(sanitizeJobHtml(`<p>${'('.repeat(160_000)}</p>`)).toHaveLength(160_007);
+    expect(sanitizeJobHtml(`<p>${'<span style="font-weight:700">a</span>'.repeat(40_000)}</p>`)).toContain('aaa');
+    expect(sanitizeJobHtml('<h2>a</h2>'.repeat(150_000))).toContain('<h2>a</h2>');
+  });
+
   it('chữ giữ nguyên thứ tự, không để lại thuộc tính nội bộ hay style', () => {
     const input = `<h1></h1>${b('I. A')}<ul><li>một<ul><li>hai</li></ul></li></ul><hr><p>a &lt;b&gt; &amp; c<br>d</p><table><tr><td colspan="2">ô</td></tr></table>${p('hết')}`;
     const out = sanitizeJobHtml(input);

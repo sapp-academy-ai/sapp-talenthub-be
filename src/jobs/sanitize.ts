@@ -57,6 +57,6 @@ export function sanitizeJobHtml(html: string): string {
   const page = /^\s*(<!doctype[^>]*>\s*)?<html[\s>]/i.test(html);
   const body = page ? (/<body[^>]*>([\s\S]*)<\/body>/i.exec(html)?.[1] ?? html) : html;
   return formatJd(sanitizeHtml(body, OPTIONS))
-    .replace(/<(p|span|div|strong|em|h[1-6])>(\s|&nbsp;)*<\/\1>/g, (_all, tag: string) => (/^(span|strong|em)$/.test(tag) ? ' ' : ''))
+    .replace(/<(p|span|div|strong|em|h[1-6])>(\s|&nbsp;)*<\/\1>/g, (_all, tag: string, space?: string) => (space && /^(span|strong|em)$/.test(tag) ? ' ' : ''))
     .trim();
 }
